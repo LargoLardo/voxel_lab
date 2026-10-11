@@ -179,7 +179,7 @@ def _restore_pool(saved: dict) -> StatePool:
         name: saved.get(name)
         for name in (
             "target_occupancy", "target_materials", "environments",
-            "environment_specs", "style_seeds", "condition_ids", "pair_ids", "target_distances",
+            "environment_specs", "style_seeds", "condition_ids", "pair_ids", "target_distances", "refresh_visits",
         )
     }
     if optional["target_occupancy"] is not None and optional["target_distances"] is None:
@@ -230,6 +230,7 @@ def _paired_pool_actions(
     fresh_pair_count: int,
     damage_fraction: float,
     mature_age: int,
+    *, refresh_visits: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Cycle reseeding by pair; never let an easy condition evict a hard one."""
     if len(state) % 2:
@@ -238,9 +239,9 @@ def _paired_pool_actions(
     valid_target = target.flatten(1).amax(1) > 0.5
     invalid = (~living | ~valid_target).view(-1, 2).any(1)
     pair_count = len(state) // 2
-    # Batch order repeats; always taking its first pair starves other genes.
-    # Ages reset together on reseeding, so the oldest pairs rotate through.
-    pair_ages = ages.view(-1, 2).amin(1)
+    # Transition sources can all have the same biological age. Prefer visits
+    # since replacement; keep ages solely for damage/maturation eligibility.
+    pair_ages = (ages if refresh_visits is None else refresh_visits).view(-1, 2).amin(1)
     oldest = torch.argsort(pair_ages, descending=True, stable=True)
     reseed_pairs = set(oldest[:min(pair_count, max(0, fresh_pair_count))].tolist())
     reseed_pairs.update(torch.nonzero(invalid, as_tuple=False).flatten().tolist())
@@ -856,6 +857,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 reseed, damage = _paired_pool_actions(
                     state, target, pool_batch.ages, fresh_pairs,
                     float(config.get("damage_probability", 0)), int(config.get("damage_min_age", maximum)),
+                    refresh_visits=pool_batch.refresh_visits,
                 )
             else:
                 expected_fresh = batch * fresh_fraction

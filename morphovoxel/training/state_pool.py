@@ -20,6 +20,7 @@ class PoolBatch:
     condition_ids: torch.Tensor | None = None
     pair_ids: torch.Tensor | None = None
     target_distances: torch.Tensor | None = None
+    refresh_visits: torch.Tensor | None = None
 
 
 class StatePool:
@@ -37,6 +38,7 @@ class StatePool:
         condition_ids: torch.Tensor | None = None,
         pair_ids: torch.Tensor | None = None,
         target_distances: torch.Tensor | None = None,
+        refresh_visits: torch.Tensor | None = None,
     ):
         paired = {
             "genome": genomes,
@@ -49,6 +51,7 @@ class StatePool:
             "condition id": condition_ids,
             "pair id": pair_ids,
             "target distance": target_distances,
+            "refresh visits": refresh_visits,
         }
         for name, value in paired.items():
             if value is not None and len(value) != len(states):
@@ -56,6 +59,10 @@ class StatePool:
         self.states = states.detach().cpu().clone()
         self.genomes = genomes.detach().cpu().clone()
         self.ages = torch.zeros(len(states), dtype=torch.long) if ages is None else ages.detach().cpu().clone()
+        # Biological age can stay fixed during transition warmup. Count training
+        # visits separately so fair example refresh also works for old pools.
+        self.refresh_visits = (torch.zeros(len(states), dtype=torch.long) if refresh_visits is None
+                               else refresh_visits.detach().cpu().clone())
         self.target_occupancy = self._copy(target_occupancy)
         self.target_materials = self._copy(target_materials)
         self.environments = self._copy(environments)
@@ -94,6 +101,7 @@ class StatePool:
             self._sample(self.condition_ids, indices, device),
             self._sample(self.pair_ids, indices, device),
             self._sample(self.target_distances, indices, device),
+            self.refresh_visits[indices].to(device),
         )
 
     def sample_stratified_pairs(
@@ -154,6 +162,7 @@ class StatePool:
         indices = batch.indices.detach().cpu()
         self.states[indices] = states.detach().cpu()
         self.ages[indices] = batch.ages.cpu() + elapsed
+        self.refresh_visits[indices] += 1
 
     def replace_entries(
         self,
@@ -201,11 +210,12 @@ class StatePool:
             if value is not None:
                 getattr(self, name)[indices] = value.detach().cpu()
         self.ages[indices] = 0
+        self.refresh_visits[indices] = 0
 
     def append_from(self, other: "StatePool", start: int) -> None:
         """Append a paired suffix from another pool."""
         names = (
-            "states", "genomes", "ages", "target_occupancy", "target_materials",
+            "states", "genomes", "ages", "refresh_visits", "target_occupancy", "target_materials",
             "environments", "environment_specs", "style_seeds",
             "condition_ids", "pair_ids", "target_distances",
         )
@@ -225,6 +235,7 @@ class StatePool:
             "states": self.states,
             "genomes": self.genomes,
             "ages": self.ages,
+            "refresh_visits": self.refresh_visits,
             "target_occupancy": self.target_occupancy,
             "target_materials": self.target_materials,
             "environments": self.environments,

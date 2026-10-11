@@ -188,7 +188,8 @@ def test_family_replacements_can_preserve_pool_family_balance():
 @pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.skipif(
     not torch.backends.mps.is_available(), reason="Apple GPU unavailable",
 ))])
-def test_routine_refresh_reaches_every_healthy_condition_across_pool_resume(device):
+@pytest.mark.parametrize("elapsed", [0, 60])
+def test_routine_refresh_reaches_every_healthy_condition_across_pool_resume(device, elapsed):
     conditions = torch.arange(32).repeat_interleave(2)
     targets = torch.ones(64, 2, 2, 2)
     pool = StatePool(
@@ -196,19 +197,32 @@ def test_routine_refresh_reaches_every_healthy_condition_across_pool_resume(devi
         target_materials=targets.long() * 2, condition_ids=conditions, pair_ids=conditions,
     )
     refreshed = Counter()
+    pool.ages.fill_(128)
     # One initial pool traversal leaves equal ages; four more refresh every slot.
     for update in range(40):
         if update == 16:
             pool = StatePool(**pool.state_dict())
         batch = pool.sample_stratified_pairs(8, update * 4, device)
-        reseed, damage = _paired_pool_actions(batch.states, batch.target_occupancy, batch.ages, 1, 0, 48)
+        reseed, damage = _paired_pool_actions(
+            batch.states, batch.target_occupancy, batch.ages, 1, 0, 48,
+            refresh_visits=batch.refresh_visits,
+        )
         assert len(reseed) == 2 and len(damage) == 0
         refreshed.update(batch.condition_ids[reseed][::2].tolist())
-        batch.ages[reseed] = 0
-        pool.commit(batch, batch.states, 60)
+        pool.replace_entries(
+            batch.indices[reseed], states=batch.states[reseed], genomes=batch.genomes[reseed],
+            target_occupancy=batch.target_occupancy[reseed], target_materials=batch.target_materials[reseed],
+            condition_ids=batch.condition_ids[reseed], pair_ids=batch.pair_ids[reseed],
+        )
+        batch.ages[reseed] = 128  # transition warmup leaves every source at 128
+        pool.commit(batch, batch.states, elapsed)
     assert set(refreshed) == set(range(32))
     assert max(refreshed.values()) == 2
     torch.testing.assert_close(pool.ages[::2], pool.ages[1::2])
+    torch.testing.assert_close(pool.refresh_visits[::2], pool.refresh_visits[1::2])
+    legacy = pool.state_dict()
+    legacy.pop("refresh_visits")
+    assert StatePool(**legacy).refresh_visits.eq(0).all()
 
 
 @pytest.mark.parametrize("span,expected_calls", [(0, 4), (.6, 8)])
