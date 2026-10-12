@@ -11,6 +11,48 @@ from morphovoxel.training.family import sample_counterfactual_family_data
 from morphovoxel.training.transition import replay_recipe, replay_sampling_options
 
 
+def test_gene_edits_and_holds_continue_saved_destination_states(tmp_path, monkeypatch):
+    from morphovoxel.training.state_pool import StatePool
+
+    calls = []
+    original = trainer.rollout
+    def observed(model, state, steps, genome=None, *args, **kwargs):
+        result = original(model, state, steps, genome, *args, **kwargs)
+        if torch.is_grad_enabled():
+            calls.append((state.detach().clone(), result[0].detach().clone(), genome.detach().clone()))
+        return result
+    monkeypatch.setattr(trainer, "rollout", observed)
+    monkeypatch.setattr(trainer.random, "random", lambda: .9)
+    config = dict(run_name="edits", runs_root=str(tmp_path), model_kind="tree_gene",
+                  tree_genome=TreeGenome(family="weeping").to_dict(), family_curriculum="gene_transition",
+                  device="cpu", world_size=12, batch_size=16, pool_size=16, materials=4,
+                  hidden_channels=1, model_width=4, fire_rate=1., environment_conditioning=False,
+                  iterations=1, rollout_steps=1, persistence_steps=1, transition_source_steps=2,
+                  transition_fresh_fraction=0., validation_steps=0, family_style_seeds=[0])
+    run = trainer.train(config, dimensions=3, conditional=True)
+    path = run / "checkpoints/latest.pt"
+    previous = torch.load(path, weights_only=False)
+    assert previous["pool"]["ages"].eq(4).all()
+    for choice, expected_age in ((.6, 6), (.9, 8)):
+        # Restore the same sampler order used by the trainer to verify the
+        # destination identity after a hold, then a second live edit.
+        pool = StatePool(**previous["pool"])
+        batch = pool.sample_stratified_pairs(16, previous["transition_state"]["cursors"]["transition"])
+        calls.clear()
+        monkeypatch.setattr(trainer.random, "random", lambda: choice)
+        trainer.train({**config, "resume": str(path)}, dimensions=3, conditional=True)
+        torch.testing.assert_close(calls[0][0], batch.states)
+        neighbor = torch.arange(16) ^ 1 if choice == .9 else torch.arange(16)
+        torch.testing.assert_close(calls[0][2], batch.genomes[neighbor])
+        previous = torch.load(path, weights_only=False)
+        torch.testing.assert_close(previous["pool"]["states"][batch.indices], calls[-1][1][neighbor])
+        torch.testing.assert_close(previous["pool"]["genomes"][batch.indices], batch.genomes)
+        assert previous["pool"]["ages"].eq(expected_age).all()
+    logs = pd.read_csv(run / "logs.csv")
+    assert logs.transition_fraction.tolist() == [1, 0, 1]
+    assert logs.transition_hold_fraction.tolist() == [0, 1, 0]
+
+
 def test_replay_keeps_learned_coverage_and_exact_specialist_base(tmp_path):
     source = {"config": {"model_kind": "tree_family", "family_curriculum": "variation", "iterations": 8000}, "step": 8000}
     recipe = replay_recipe(source, {})

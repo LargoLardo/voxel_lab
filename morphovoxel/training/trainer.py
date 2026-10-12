@@ -537,6 +537,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         transition_state.setdefault("cursors", {"transition": 0, "neutral": 0, "variation": 0})
         if transition_training and (isinstance(transition_source_steps, bool) or not isinstance(transition_source_steps, int) or transition_source_steps < 1):
             raise ValueError("transition_source_steps must be a positive integer")
+        if transition_training and not 0 <= float(config.get("transition_fresh_fraction", .0625)) <= 1:
+            raise ValueError("transition_fresh_fraction must be within [0, 1]")
         if curriculum_values(start - curriculum_start, curriculum_iterations, config)["curriculum_stage"] != "basics":
             if "base_reference" not in transition_state:
                 transition_state["base_reference"] = base_reference(restored or source_payload or {}, source_path, model, recipe)
@@ -816,6 +818,9 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         elif rehearsal_active and micro_step % 4 == 0:
             batch_kind = "neutral"
         transition_batch = transition_training and batch_kind == "transition"
+        # Gene edits share a pool with holds: continue the edited state before
+        # asking it to switch again. Base/ordinary variation pools stay separate.
+        transition_edit = transition_batch and (current_stage != "gene_transition" or choice >= .75)
         active_pool = replay_pools.get(batch_kind, pool)
         sampling_options = ({"genome_span": curriculum["genome_span"],
                              "environment_span": curriculum["environment_span"] if context_channels else 0.0,
@@ -851,6 +856,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 labels = genomes.argmax(1) if conditional else torch.zeros(batch, dtype=torch.long, device=device)
                 target, material = _targets(dimensions, labels, size, seed, conditional, device, config.get("target_kind"))
             fresh_fraction = max(0.0, min(1.0, float(config.get("fresh_fraction", 0.25))))
+            if transition_batch and current_stage == "gene_transition":
+                fresh_fraction = float(config.get("transition_fresh_fraction", .0625))
             if tree_conditioned:
                 expected_fresh_pairs = batch * fresh_fraction / 2
                 fresh_pairs = int(expected_fresh_pairs) + int(random.random() < expected_fresh_pairs % 1)
@@ -950,8 +957,10 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         distance = pool_batch.target_distances if tree_conditioned else None
         if basic_batch:
             distance = distance[::2]
-        # Switched states must not enter a source or unchanged-genome rehearsal pool.
+        # Gene destinations are the paired neighbors, so edited states can be
+        # remapped into matching pool slots without changing any target identity.
         transition_source = None
+        neighbor = None
         if transition_batch:
             transition_source, source_ages = _mature_transition_sources(
                 model, state, genomes, context,
@@ -960,14 +969,14 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             )
             pool_batch.ages = source_ages.repeat_interleave(2) if basic_batch else source_ages
             state = transition_source.detach()
-            if current_stage == "gene_transition":
+            if current_stage == "gene_transition" and transition_edit:
                 # A paired neighbor differs in one gene only. Reuse its prepared
                 # target to teach both edit directions without rebuilding targets.
                 neighbor = torch.arange(len(state), device=device) ^ 1
                 genomes, target, material, distance = (
                     value[neighbor] for value in (genomes, target, material, distance)
                 )
-            else:
+            elif current_stage == "transition":
                 destination = sample_transition_destinations(
                     genomes, pool_batch.style_seeds[::2], size, seed + 20_000 + micro_step,
                     minimum_branch_voxels=minimum_branch_voxels,
@@ -1008,7 +1017,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                     config.get("counterfactual_weight", 1.0)
                 ) * persistence_counterfactual
         if rehearsal_active:
-            components["transition_fraction"] = loss.new_tensor(float(transition_batch))
+            components["transition_fraction"] = loss.new_tensor(float(transition_edit))
+            components["transition_hold_fraction"] = loss.new_tensor(float(transition_batch and not transition_edit))
             components["neutral_rehearsal_fraction"] = loss.new_tensor(float(batch_kind == "neutral"))
             components["variation_rehearsal_fraction"] = loss.new_tensor(float(batch_kind == "variation"))
         if preview_started is not None:
@@ -1031,9 +1041,13 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             if scheduler:
                 scheduler.step()
         if pool and pool_batch:
-            pool_state = transition_source if transition_batch else committed_state
+            preserve_source = transition_batch and current_stage == "transition"
+            pool_state = transition_source if preserve_source else committed_state
+            if neighbor is not None:
+                pool_state = pool_state[neighbor]
+                pool_batch.ages = pool_batch.ages[neighbor]
             pool_state = pool_state.detach().repeat_interleave(2, 0) if basic_batch else pool_state
-            active_pool.commit(pool_batch, pool_state, 0 if transition_batch else steps + persistence_steps)
+            active_pool.commit(pool_batch, pool_state, 0 if preserve_source else steps + persistence_steps)
         final_state = committed_state
         final_target, final_materials = target, material
         if not optimizer_update:

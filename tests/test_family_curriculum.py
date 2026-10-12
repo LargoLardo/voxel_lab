@@ -337,7 +337,7 @@ def test_phase_two_rejects_invalid_schedules(override):
     not torch.backends.mps.is_available(), reason="Apple GPU unavailable",
 ))])
 @pytest.mark.parametrize("mode", ["transition", "gene_transition"])
-def test_transition_training_switches_with_gradients_but_preserves_source_pool(tmp_path, monkeypatch, device, mode):
+def test_transition_training_keeps_pool_states_aligned_with_their_genomes(tmp_path, monkeypatch, device, mode):
     from morphovoxel.training import trainer
     from morphovoxel.training.family import sample_transition_destinations
     from morphovoxel.genomes import tree_genome_tensor
@@ -368,7 +368,7 @@ def test_transition_training_switches_with_gradients_but_preserves_source_pool(t
                        kwargs["prepared_targets"].distance.detach().cpu().clone()))
         return original_loss(state, target, material, *args, **kwargs)
     monkeypatch.setattr(trainer, "morphology_loss", observed_loss)
-    monkeypatch.setattr(trainer.random, "random", lambda: .5)  # Exercise a switched batch.
+    monkeypatch.setattr(trainer.random, "random", lambda: .9)  # Exercise a switched batch.
     config = {
         "run_name": "transition", "runs_root": str(tmp_path), "model_kind": "tree_family",
         "family_curriculum": mode, "device": device, "world_size": 12,
@@ -394,11 +394,12 @@ def test_transition_training_switches_with_gradients_but_preserves_source_pool(t
     selected = pool._batch(sampled_indices[0], "cpu")
     stride = 2 if mode == "transition" else 1
     torch.testing.assert_close(selected.genomes[::stride], warmup[2])
-    torch.testing.assert_close(selected.states[::stride], warmup[4])
+    expected_state = persistence[4][torch.arange(8) ^ 1] if mode == "gene_transition" else warmup[4]
+    torch.testing.assert_close(selected.states[::stride], expected_state)
     if mode == "gene_transition":
         for values, expected in zip(losses[0], (selected.target_occupancy, selected.target_materials, selected.target_distances)):
             torch.testing.assert_close(values, expected[torch.arange(8) ^ 1])
-    assert selected.ages.eq(2).all()
+    assert selected.ages.eq(4 if mode == "gene_transition" else 2).all()
     assert any(value["exp_avg"].abs().sum() > 0 for value in payload["optimizer"]["state"].values())
     # True resume retains the curriculum and source pool; ordinary rehearsal
     # still backpropagates from the original genome with no transition warmup.
