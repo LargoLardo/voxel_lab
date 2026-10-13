@@ -451,6 +451,87 @@ def _infer_device(model, requested: torch.device | str | None) -> torch.device:
         return torch.device("cpu")
 
 
+def validate_gene_transition_sessions(
+    model, bases: Sequence[TreeGenome], *, layout: StateLayout, world_size: int,
+    fire_seeds: Sequence[int], environment: EnvironmentSpec, source_steps: int = 512,
+    steps: int = 1024, seed_size: int = 1, device=None, criteria: ValidationCriteria | None = None,
+) -> dict:
+    """Keep state through extreme edits, their reversal, and return to base.
+
+    Each base has an unchanged control and one trajectory per shape gene. Batch
+    trajectories for one style/family at a time to bound inference memory.
+    """
+    if not bases or not fire_seeds or source_steps < 1 or steps < 2:
+        raise ValueError("live sessions need bases, fire seeds, positive source_steps and steps >= 2")
+    criteria = criteria or ValidationCriteria()
+    device = _infer_device(model, device)
+    rows = []
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.inference_mode(), fork_rng(device):
+            for base in bases:
+                names = ("unchanged", *FAMILY_GENE_NAMES)
+                for fire_seed in fire_seeds:
+                    torch.manual_seed(fire_seed)
+                    context = (environment_context_batch([environment], world_size, device=device)
+                               if model.context_channels else None)
+                    state = seed_state(1, world_size, layout, dimensions=3, seed_size=seed_size,
+                                       random_seed=fire_seed, device=device)
+                    state, _ = rollout(model, state, source_steps, tree_genome_tensor([base], device=device), context=context)
+                    state = state.repeat_interleave(len(names), 0)
+                    context = context.repeat_interleave(len(names), 0) if context is not None else None
+                    previous_genomes = [base] * len(names)
+                    for phase, value in (("increase", 1.), ("reverse", -1.), ("return_base", None)):
+                        genomes = [base if name == "unchanged" or value is None else base.with_values({name: value})
+                                   for name in names]
+                        genes = tree_genome_tensor(genomes, device=device)
+                        late_steps = min(128, steps // 2)
+                        mature, _ = rollout(model, state, steps - late_steps, genes, context=context)
+                        state, _ = rollout(model, mature, late_steps, genes, context=context)
+                        # Transfer a batch once; metrics and connectivity run on CPU.
+                        early, final = mature.cpu(), state.cpu()
+                        for index, (name, genome) in enumerate(zip(names, genomes)):
+                            target, materials = make_tree_target(genome, world_size, environment)
+                            target, materials = torch.as_tensor(target), torch.as_tensor(materials)
+                            sample = final[index:index + 1]
+                            safety = _state_safety((early[index:index + 1], sample), layout, criteria)
+                            occupancy = sample[0, layout.occupancy]
+                            iou = threshold_iou(occupancy, target)
+                            drift = 1 - threshold_iou(early[index, layout.occupancy], occupancy)
+                            material = material_accuracy(sample[0, layout.material_slice], materials, target)
+                            source_target, source_materials = make_tree_target(previous_genomes[index], world_size, environment)
+                            changed = ((source_target > .5) != (target.numpy() > .5)) | (
+                                (source_target > .5) & (target.numpy() > .5) & (source_materials != materials.numpy()))
+                            edited = int(changed.sum())
+                            correct = ((occupancy > .5) == (target > .5)) & (
+                                (target <= .5) | (sample[0, layout.material_slice].argmax(0) == materials))
+                            edit_accuracy = float(correct[changed].float().mean()) if edited else 1.
+                            _, largest = connected_components((occupancy > .5).numpy())
+                            failures = [reason for failed, reason in (
+                                (not safety["finite_state"], "non_finite_state"),
+                                (not safety["bounded_state"], "state_magnitude_exceeded"),
+                                (safety["occupancy_range_violation_fraction"] > criteria.max_occupancy_violation_fraction, "occupancy_out_of_range"),
+                                (iou < criteria.min_target_iou, "target_iou_below_minimum"),
+                                (material < criteria.min_material_accuracy, "material_accuracy_below_minimum"),
+                                (largest < criteria.min_largest_component_fraction, "disconnected"),
+                                (drift > criteria.max_late_drift, "late_drift_above_maximum"),
+                                (steps < criteria.min_steps, "insufficient_validation_steps"),
+                                (edited > 0 and edit_accuracy < criteria.min_transition_edit_accuracy, "transition_edits_below_minimum"),
+                            ) if failed]
+                            rows.append(dict(family=base.family, style_seed=base.style_seed, fire_seed=fire_seed,
+                                             gene=name, phase=phase, target_iou=iou, material_accuracy=material,
+                                             late_drift=drift, occupied_volume=int((occupancy > .5).sum()),
+                                             target_volume=int((target > .5).sum()), **safety,
+                                             transition_edited_voxels=edited, transition_edit_accuracy=edit_accuracy,
+                                             accepted=not failures, failure_reasons=failures))
+                        previous_genomes = genomes
+    finally:
+        model.train(was_training)
+    return {"accepted": all(row["accepted"] for row in rows), "source_steps": source_steps,
+            "steps_per_edit": steps, "trials": rows}
+
+
 def validate_candidate(
     model,
     case: ValidationCase,

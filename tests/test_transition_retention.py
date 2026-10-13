@@ -117,6 +117,7 @@ def test_best_requires_retention_and_quality_to_break_zero_score_ties(tmp_path, 
              **({} if retention or mode == "variation" else {"transition_edited_voxels": 12., "transition_edit_accuracy": quality})}, {},
         ) for case in panel))
     monkeypatch.setattr(trainer, "validate_panel", fake_validation)
+    monkeypatch.setattr(trainer, "validate_gene_transition_sessions", lambda *a, **k: {"accepted": True})
     config = dict(run_name="guarded", runs_root=str(tmp_path), model_kind="tree_family", family_curriculum=mode,
                   device="cpu", world_size=12, batch_size=2, materials=4, hidden_channels=1, model_width=4,
                   fire_rate=1, iterations=4, transition_source_steps=2, rollout_steps=1, persistence_steps=1,
@@ -173,6 +174,7 @@ def test_finetune_protects_initial_gains_and_keeps_original_and_resume_baselines
             dict(target_iou=iou, material_accuracy=material, late_drift=0., finite_state=1.), {},
         ) for case in panel))
     monkeypatch.setattr(trainer, "validate_panel", validation)
+    monkeypatch.setattr(trainer, "validate_gene_transition_sessions", lambda *a, **k: {"accepted": True})
     source_config = dict(model_kind=kind, family_curriculum="basics", materials=4,
                          hidden_channels=1, model_width=4, fire_rate=1., environment_conditioning=False,
                          tree_genome=TreeGenome(family="weeping", style_seed=42).to_dict())

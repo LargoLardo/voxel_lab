@@ -14,6 +14,9 @@ transition_source_steps: 128
 # Gene transitions: 25% edits, 25% holds, 25% bases, 25% learned variation.
 # Retain edited gene states for long sessions; ordinary rehearsal keeps fresh_fraction.
 transition_fresh_fraction: 0.0625
+# Gene-transition best.pt must also pass max -> min -> base live sessions.
+transition_validation_source_steps: 512
+transition_validation_steps: 1024
 # Variation uses one base-only batch per four batches, in addition to neutral pairs.
 # Variation and transitions protect the original base across checkpoint handoffs.
 # Best checkpoints may lose at most .05 IoU/material accuracy or gain .05 drift

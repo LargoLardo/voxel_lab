@@ -26,7 +26,7 @@ from ..targets import make_target_2d, make_target_3d, make_tree_target
 from ..targets.targets_3d import TREE_TARGET_VERSION
 from ..targets.morphology_library import save_target
 from ..utils import create_run_directory, metadata, steps_per_second, write_json, write_live_preview
-from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCriteria, build_candidate_panel, build_gene_response_panel, build_gene_transition_panel, build_transition_panel, build_validation_panel, validate_panel
+from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCriteria, build_candidate_panel, build_gene_response_panel, build_gene_transition_panel, build_transition_panel, build_validation_panel, validate_panel, validate_gene_transition_sessions
 from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets
 from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
 from .state_pool import StatePool
@@ -539,6 +539,15 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             raise ValueError("transition_source_steps must be a positive integer")
         if transition_training and not 0 <= float(config.get("transition_fresh_fraction", .0625)) <= 1:
             raise ValueError("transition_fresh_fraction must be within [0, 1]")
+        if config.get("family_curriculum") == "gene_transition":
+            config["gene_transition_validation_version"] = 1
+            for key, default in (("transition_validation_steps", 1024), ("transition_validation_source_steps", 512)):
+                value = config.setdefault(key, default)
+                if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+                    raise ValueError(f"{key} must be an integer >= 2")
+            live_check_keys = ("gene_transition_validation_version", "transition_validation_steps", "transition_validation_source_steps")
+            if restored and any((restored.get("config") or {}).get(key) != config[key] for key in live_check_keys):
+                transition_state.pop("best_rank", None)
         if curriculum_values(start - curriculum_start, curriculum_iterations, config)["curriculum_stage"] != "basics":
             if "base_reference" not in transition_state:
                 transition_state["base_reference"] = base_reference(restored or source_payload or {}, source_path, model, recipe)
@@ -709,18 +718,23 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                        and incumbent["metadata"]["target_generator_version"] != TREE_TARGET_VERSION)
         old_protocol = ((tree_conditioned or tree_specialist)
                         and (incumbent.get("config") or {}).get("tree_validation_version") != VALIDATION_SCHEMA_VERSION)
+        old_live_checks = config.get("family_curriculum") == "gene_transition" and (
+            any((incumbent.get("config") or {}).get(key) != config[key] for key in live_check_keys)
+            or not (old_validation.get("live_transition") or {}).get("accepted", False))
         # Scores without the same original-growth baseline are not comparable.
-        comparable = not (old_targets or old_protocol) and (not rehearsal_training or old_validation.get("curriculum_stage") == "basics" or (
+        comparable = not (old_targets or old_protocol or old_live_checks) and (not rehearsal_training or old_validation.get("curriculum_stage") == "basics" or (
             (incumbent.get("transition_state") or {}).get("retention") == transition_state.get("retention")
             and "retention" in old_validation))
-        if old_targets or old_protocol or (rehearsal_training and validation_steps > 0 and "retention" not in old_validation and curriculum_values(
+        if old_targets or old_protocol or old_live_checks or (rehearsal_training and validation_steps > 0 and "retention" not in old_validation and curriculum_values(
             start - curriculum_start, curriculum_iterations, config,
         )["curriculum_stage"] != "basics"):
             # A legacy best may already have forgotten the base. Preserve it for
             # manual inspection without advertising it as a guarded best.
-            reason = "targets" if old_targets else "retention" if "retention" not in old_validation else "validation"
+            reason = "targets" if old_targets else "live_session" if old_live_checks else "retention" if "retention" not in old_validation else "validation"
             backup = best_checkpoint.with_name(f"best_before_{reason}_{incumbent['step']}_{time.time_ns()}.pt")
             best_checkpoint.rename(backup)
+            if old_live_checks:
+                transition_state.pop("best_rank", None)
             LOGGER.info("Preserved unchecked best checkpoint as %s", backup)
         if old_settings == new_settings and old_validation and comparable:
             last_validation = incumbent["validation"]
@@ -1250,9 +1264,26 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 _write_metrics(run / "metrics" / "retention_validation.csv", retention_records)
                 if failures:
                     LOGGER.info("Keeping previous best checkpoint: %s", "; ".join(failures))
-                if promote:
-                    transition_state["best_rank"] = list(rank)
+            if promote and current_stage == "gene_transition":
+                LOGGER.info("Checking long live-edit sessions before checkpoint promotion step=%d", step + 1)
+                base_genome = TreeGenome.from_dict(recipe.get("neutral_genome", {}))
+                styles = tuple(dict.fromkeys([*recipe.get("neutral_style_seeds", []), family_style_seeds(config)[0]]))
+                bases = [TreeGenome(family=family, genes=base_genome.genes, style_seed=style)
+                         for family in trained_families for style in styles]
+                live_report = validate_gene_transition_sessions(
+                    model, bases, layout=layout, world_size=size, fire_seeds=fire_seeds,
+                    environment=EnvironmentSpec.from_dict(recipe.get("environment", {})),
+                    source_steps=config["transition_validation_source_steps"],
+                    steps=config["transition_validation_steps"], seed_size=int(config.get("seed_size", 1)),
+                    device=device, criteria=criteria,
+                )
+                last_validation["live_transition"] = live_report
+                write_json(run / "metrics" / f"live_transition_{step + 1}.json", live_report)
+                promote = live_report["accepted"]
+                LOGGER.info("Long live-edit sessions step=%d accepted=%s", step + 1, promote)
             if promote:
+                if rehearsal_active:
+                    transition_state["best_rank"] = list(rank)
                 best_score = worst_score
                 best_rank = rank
                 best_validation = {**last_validation, "best_worst_genome_persistence_score": best_score}

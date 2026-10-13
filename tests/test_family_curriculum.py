@@ -425,6 +425,7 @@ def test_phase_two_checkpoint_handoffs_and_full_curriculum_validation(tmp_path, 
         "hidden_channels": 2, "model_width": 4, "fire_rate": 1,
         "iterations": 4, "rollout_steps": 1, "persistence_steps": 1,
         "validation_steps": 1, "validation_recovery_steps": 1,
+        "transition_validation_steps": 2, "transition_validation_source_steps": 2,
         "validation_every": 99, "validation_fire_seeds": [71], "family_style_seeds": [0, 1],
         "validation_random_count": 0, "validation_interpolation_steps": 0,
         "validation_mutation_count": 0, "validation_boundary_genes": [],
@@ -457,8 +458,11 @@ def test_phase_two_checkpoint_handoffs_and_full_curriculum_validation(tmp_path, 
                 assert reference["step"] == basic["step"]
                 torch.testing.assert_close(reference["model"], basic["model"])
                 assert payload["transition_state"]["retention"]["base_step"] == basic["step"]
-        best = torch.load(run / "checkpoints" / "best.pt", map_location="cpu", weights_only=False)
-        assert best["validation"]["curriculum_stage"] == ("variation" if mode == "full" else mode)
+        if mode == "gene_transition":
+            assert not (run / "checkpoints" / "best.pt").exists()  # short smoke validation cannot certify long stability
+        else:
+            best = torch.load(run / "checkpoints" / "best.pt", map_location="cpu", weights_only=False)
+            assert best["validation"]["curriculum_stage"] == ("variation" if mode == "full" else mode)
         if mode in {"transition", "gene_transition"}:
             validation = pd.read_csv(run / "metrics" / "persistence_validation.csv")
             assert len(validation) == (24 if mode == "transition" else 128)
