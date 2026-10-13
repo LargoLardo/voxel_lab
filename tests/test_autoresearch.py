@@ -78,6 +78,12 @@ def test_campaign_keeps_rejects_recovers_and_requires_immutable_experiments(tmp_
     assert len(trained) == 2
     assert json.loads(Path("runs/research/research.json").read_text())["status"] == "awaiting_hypothesis"
     assert Path("runs/research/CONTEXT.md").is_file()
+    state_path = Path("runs/research/research.json")
+    interrupted = json.loads(state_path.read_text())
+    interrupted["trials"][-1]["status"] = "running"
+    state_path.write_text(json.dumps(interrupted))
+    assert research.run(settings)["trials"][-1]["status"] == "interrupted"
+    assert len(trained) == 2
     settings["trials"].append(dict(id="transition", hypothesis="not ready", overrides={"family_curriculum": "gene_transition"}))
     # Baseline shape reports deliberately marked not ready.
     stored = Path(result["incumbent_report"])
@@ -111,3 +117,13 @@ def test_budget_and_guardrails_are_checked_before_start(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="unsupported"):
         research.run(settings)
     assert not Path("runs/research").exists()
+
+
+def test_campaign_lock_is_released_and_cannot_be_taken_twice(tmp_path):
+    path = tmp_path / ".lock"
+    with research.campaign_lock(path):
+        with pytest.raises(OSError):
+            with research.campaign_lock(path):
+                pytest.fail("second writer acquired the lock")
+    with research.campaign_lock(path):
+        pass

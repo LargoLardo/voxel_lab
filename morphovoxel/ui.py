@@ -37,12 +37,12 @@ from .variant_archive import VariantArchive
 
 CONFIGS: dict[str, tuple[str, str, str, str]] = {
     "full_experiment.yaml": ("experiments", "Full tree workbench", "Specialist through ecology, in order", "scripts/run_full_experiment.py"),
-    "weeping_autoresearch.yaml": ("research", "Weeping 16³ research loop", "Bounded experiments with base retention and fixed benchmarks", "morphovoxel.autoresearch"),
     "tree_specialist.yaml": ("specialist", "Tree specialist", "Reliable single-tree baseline", "morphovoxel.train_3d"),
     "tree_family.yaml": ("family", "Tree genome family", "Continuous inherited tree controls", "morphovoxel.train_conditional"),
     "tree_regeneration.yaml": ("regeneration", "Tree regeneration", "Persistent family with damage training", "morphovoxel.train_conditional"),
     "tree_environment.yaml": ("environment", "Environment-conditioned trees", "Light, water, obstacles, and wind", "morphovoxel.train_conditional"),
     "tree_ecology.yaml": ("ecology", "Tree ecology", "Shared genomes growing together", "morphovoxel.run_ecology"),
+    "weeping_autoresearch.yaml": ("research", "Weeping 16³ research loop", "Bounded experiments with base retention and fixed benchmarks", "morphovoxel.autoresearch"),
     "tree_family_finetune.yaml": ("research", "Tree variation fine-tune", "Continue a trained checkpoint at lower learning rate", "morphovoxel.train_conditional"),
     "phase1_2d.yaml": ("2d", "2D training", "Full growth", "morphovoxel.train_2d"),
     "phase2_3d.yaml": ("3d", "3D training", "Single morphology", "morphovoxel.train_3d"),
@@ -1107,7 +1107,7 @@ function syncFamilyCurriculum(){
 }
 const dependencySpecs={
 'tree_family.yaml':{key:'initialize_from_checkpoint',kinds:['specialist','family','regeneration','environment'],models:['tree_specialist','tree_family','tree_gene'],label:'Start from checkpoint',hint:'Variation and live gene transitions inherit the selected checkpoint’s architecture and tree-type scope. Each curriculum starts a fresh optimizer, training pool, and schedule.'},
-'tree_regeneration.yaml':{key:'resume',kinds:['family'],model:'tree_family',context:12,label:'Resume tree-family checkpoint',hint:'Choose the family model that should learn persistence and damage recovery.'},
+'tree_regeneration.yaml':{key:'resume',kinds:['family','research'],model:'tree_family',context:12,label:'Resume tree-family checkpoint',hint:'Choose the family model that should learn persistence and damage recovery.'},
 'tree_environment.yaml':{key:'resume',kinds:['regeneration'],model:'tree_family',context:12,label:'Resume regeneration checkpoint',hint:'Choose the damage-trained family that should learn environmental adaptation.'},
 'tree_ecology.yaml':{key:'checkpoint',kinds:['environment'],model:'tree_family',context:12,label:'Use environment-trained checkpoint',hint:'Choose the context-conditioned family that should populate the ecology world.'}};
 dependencySpecs['tree_family_finetune.yaml']=dependencySpecs['tree_family.yaml'];

@@ -106,7 +106,7 @@ def run(settings: dict) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", name):
         raise ValueError("campaign run_name must be 1–40 letters, digits, underscores or hyphens")
     trials = settings.get("trials")
-    if not isinstance(trials, list) or not 1 <= len(trials) <= 20:
+    if not isinstance(trials, list) or not 1 <= len(trials) <= 20 or any(not isinstance(t, dict) for t in trials):
         raise ValueError("provide 1–20 explicitly budgeted trials")
     ids = [trial.get("id", "") for trial in trials]
     if len(set(ids)) != len(ids) or any(not re.fullmatch(r"[a-z0-9_-]{1,32}", key) for key in ids):
@@ -189,6 +189,8 @@ def _run_locked(settings: dict, trials: list[dict], configs: list[dict], root: P
             retained = (payload.get("validation") or {}).get("retention", {}).get("eligible") is True
             del payload
             candidate = evaluate(checkpoint, device=settings.get("device", "auto"))
+            if _git("rev-parse", "HEAD") != record["revision"] or _git("status", "--porcelain"):
+                raise ValueError("code changed during the experiment; refusing to compare or promote")
             report_path = root / f"trial_{index:02d}_benchmark.json"
             atomic_json(report_path, candidate)
             decision = compare(candidate, incumbent, anchor, retention_eligible=retained)
