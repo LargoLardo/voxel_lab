@@ -38,8 +38,8 @@ continues unattended only through the queued experiments, not indefinite AI work
    averages alone hide broken genes. Check active dashboard jobs first.
 2. Form one small, falsifiable hypothesis from those failures. Append a unique
    trial with a short explanation and overrides to the campaign YAML. The
-   initial queue was two 250-update trials; a third seed-stability experiment
-   was added from their evidence. The total queue is explicitly capped.
+   initial queue was two 250-update trials; two seed-stability experiments
+   were added from their evidence, filling the 1000-update budget.
    All trials use fresh optimizers/pools and the currently retained incumbent.
 3. Commit code/config changes before running. Each trial records git revision,
    exact effective YAML, source/checkpoint SHA256, full metrics and elapsed time.

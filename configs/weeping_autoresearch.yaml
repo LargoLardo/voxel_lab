@@ -28,3 +28,11 @@ trials:
       gene_focus_weights: {height: 4, branch_length: 2}
       seed_stability_weight: 0.01
       seed_stability_steps: 4
+  - id: gentle_seed_stability
+    hypothesis: The seed penalty reduced early spikes but displaced learned shapes; fivefold smaller updates may preserve them while retaining a smaller stability gain.
+    overrides:
+      iterations: 250
+      learning_rate: 0.000005
+      gene_focus_weights: {height: 4, branch_length: 2}
+      seed_stability_weight: 0.01
+      seed_stability_steps: 4
