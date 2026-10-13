@@ -25,6 +25,29 @@ from morphovoxel.utils import steps_per_second, write_live_preview
 from morphovoxel.validation import ValidationCase, ValidationCriteria, ValidationReport, ValidationTrial
 
 
+def test_autoresearch_has_separate_presets_and_saved_handoff(tmp_path):
+    run = tmp_path / "runs" / "weeping_research"
+    run.mkdir(parents=True)
+    (run / "config.yaml").write_text("dashboard_preset: weeping_autoresearch.yaml\n")
+    (run / "research.json").write_text(json.dumps({"status": "awaiting_hypothesis", "incumbent": "candidate.pt"}))
+    saved = build_state(tmp_path)["runs"][0]
+    assert saved["kind"] == "research"
+    assert saved["research"]["incumbent"] == "candidate.pt"
+    assert CONFIGS["weeping_autoresearch.yaml"][3] == "morphovoxel.autoresearch"
+    assert CONFIGS["tree_family_finetune.yaml"][0] == "research"
+    assert 'data-page="research"' in HTML
+    node = shutil.which("node")
+    if node:
+        match = next(line for line in HTML.splitlines() if line.startswith("function matchesArea("))
+        subprocess.run([node, "-e", "const assert=require('node:assert/strict');let kind='family';" + match + """
+assert.equal(matchesArea({name:'tree_family_finetune.yaml',content:'',kind:'research'}),false);
+kind='research';
+assert.equal(matchesArea({name:'tree_family_finetune.yaml',content:'',kind:'research'}),true);
+assert.equal(matchesArea({name:'weeping_autoresearch.yaml',content:'',kind:'research'}),true);
+assert.equal(matchesArea({name:'tree_family.yaml',content:'',kind:'family'}),false);
+"""], check=True)
+
+
 def test_checkpoint_selector_accepts_previous_wind_target_version(tmp_path):
     for version in (2, 3, TREE_TARGET_VERSION, 999):
         run = tmp_path / "runs" / f"target_{version}"
@@ -453,7 +476,7 @@ for(const mode of ['full','basics','variation','transition','gene_transition']){
   assert.equal(yamlText('family_curriculum'),mode);
 }
 }
-$('#configSelect').value='tree_family.yaml';
+$('#configSelect').value='tree_family_finetune.yaml';
 $('#editor').value='family_curriculum: variation\nretain_initialized_base: true\ngene_focus_weights:\n  height: 2\n  branch_length: 3\n';
 syncFamilyCurriculum();
 assert.equal($('#geneFocus').value,'custom');

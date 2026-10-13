@@ -268,3 +268,9 @@ Design references:
 - [Goal-Guided Neural Cellular Automata](https://arxiv.org/abs/2205.06806)
 - [Neural Cellular Automata Manifold](https://openaccess.thecvf.com/content/CVPR2021/html/Hernandez_Neural_Cellular_Automata_Manifold_CVPR_2021_paper.html)
 - [Growing 3D Artefacts and Functional Machines with Neural Cellular Automata](https://arxiv.org/abs/2103.08737)
+
+### Weeping 16³ autoresearch
+
+Use the dashboard’s **Autoresearch** tab for bounded experiments and manual fine-tuning.
+[Read AUTORESEARCH.md](AUTORESEARCH.md) for the goal, current evidence, fixed acceptance
+checks, AI handoff and commands. The ordinary training pipeline remains available.
