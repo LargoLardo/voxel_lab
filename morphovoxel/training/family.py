@@ -156,15 +156,17 @@ def curriculum_values(step: int, iterations: int, config: dict) -> dict[str, flo
     if mode is not None:
         neutral_fraction = float(config.get("neutral_fraction", 0.25))
         combination_start = float(config.get("combination_start_fraction", 0.25))
-        if not 0 < neutral_fraction < 1 or not 0 <= combination_start < 1:
-            raise ValueError("neutral_fraction must be in (0, 1) and combination_start_fraction in [0, 1)")
+        if not 0 <= neutral_fraction < 1 or not 0 <= combination_start < 1:
+            raise ValueError("neutral_fraction must be in [0, 1) and combination_start_fraction in [0, 1)")
         diversity = min(1.0, max(0.0, (progress - combination_start) / min(widen_fraction, 1 - combination_start)))
         values.update(
             curriculum_stage=stage,
             genome_span=0.0 if stage in {"basics", "transition"} else span,
             background_span=0.0 if stage in {"basics", "transition"} else span * diversity,
             style_random_fraction=0.0 if stage in {"basics", "transition"} else diversity,
-            neutral_fraction=1.0 if stage in {"basics", "transition"} else neutral_fraction,
+            # Gene edits already have separate base rehearsal and hold batches.
+            # A neutral pair must not consume a gene's only live-edit slot.
+            neutral_fraction=1.0 if stage in {"basics", "transition"} else 0.0 if stage == "gene_transition" else neutral_fraction,
             environment_span=0.0,
             interpolation_fraction=0.0,
             mutation_fraction=0.0,
@@ -213,6 +215,7 @@ def curriculum_sampling_options(values: dict, config: dict) -> dict:
         # combinations widen; retain both endpoints and intermediate values.
         "isolated_gene_fraction": float(config.get("isolated_gene_fraction", .5)),
         "interior_gene_fraction": float(config.get("interior_gene_fraction", .5)),
+        "base_transition_fraction": float(config.get("base_transition_fraction", .5)) if values["curriculum_stage"] == "gene_transition" else 0.,
     }
 
 
@@ -316,6 +319,7 @@ def sample_counterfactual_family_data(
     random_gene_values: bool = False,
     isolated_gene_fraction: float = 0.0,
     interior_gene_fraction: float = 0.0,
+    base_transition_fraction: float = 0.0,
     neutral_genome: TreeGenome | None = None,
     fixed_environment: EnvironmentSpec | None = None,
     environment_span: float = 0.0,
@@ -333,7 +337,7 @@ def sample_counterfactual_family_data(
     background_span = genome_span if background_span is None else background_span
     if not 0 <= background_span <= genome_span or any(
         not 0 <= fraction <= 1
-        for fraction in (style_random_fraction, neutral_fraction, isolated_gene_fraction, interior_gene_fraction)
+        for fraction in (style_random_fraction, neutral_fraction, isolated_gene_fraction, interior_gene_fraction, base_transition_fraction)
     ):
         raise ValueError("background span and sampling fractions are out of range")
     if style_seeds is not None:
@@ -361,13 +365,14 @@ def sample_counterfactual_family_data(
         family = TREE_FAMILIES[condition // len(names)]
         gene_name = names[condition % len(names)]
         neutral = genome_span == 0 or (neutral_fraction > 0 and rng.random() < neutral_fraction)
+        base_transition = not neutral and base_transition_fraction > 0 and rng.random() < base_transition_fraction
         isolated = not neutral and isolated_gene_fraction > 0 and rng.random() < isolated_gene_fraction
         interior = not neutral and (random_gene_values or (interior_gene_fraction > 0 and rng.random() < interior_gene_fraction))
         for attempt in range(128):
             sample_seed = int(rng.integers(0, 2**31))
-            base = (replace(neutral_genome, family=family) if neutral and neutral_genome is not None else
-                    TreeGenome.random(sample_seed, family=family, span=0.0 if neutral or isolated else background_span, locked=locked))
-            if style_seeds is not None and (neutral or isolated or rng.random() >= style_random_fraction):
+            base = (replace(neutral_genome, family=family) if (neutral or base_transition) and neutral_genome is not None else
+                    TreeGenome.random(sample_seed, family=family, span=0.0 if neutral or isolated or base_transition else background_span, locked=locked))
+            if style_seeds is not None and (neutral or isolated or base_transition or rng.random() >= style_random_fraction):
                 base = replace(base, style_seed=int(rng.choice(style_seeds)))
             # Live edits need short and long moves at varied starting values,
             # including late in training when the curriculum spans the full range.
@@ -376,6 +381,14 @@ def sample_counterfactual_family_data(
             # mask minimums or changing the pair's family/controlled gene.
             values = (np.sort(rng.uniform(-genome_span, genome_span, 2))
                       if (interior or attempt >= 32) and not neutral else (-genome_span, genome_span))
+            if base_transition:
+                origin = base.value(gene_name)
+                destination = float(rng.choice(values))
+                if destination == origin:
+                    destination = next((float(value) for value in values if value != origin), origin)
+                if destination == origin:
+                    continue
+                values = sorted((origin, destination))
             low = base if neutral else base.with_values({gene_name: float(values[0])})
             high = base if neutral else base.with_values({gene_name: float(values[1])})
             environment = fixed_environment or (EnvironmentSpec.random(int(rng.integers(0, 2**31)), span=environment_span) if environment_span else EnvironmentSpec())

@@ -17,6 +17,9 @@ transition_source_steps: 128
 # Gene transitions: 25% edits, 25% holds, 25% bases, 25% learned variation.
 # Retain edited gene states for long sessions; ordinary rehearsal keeps fresh_fraction.
 transition_fresh_fraction: 0.0625
+# Half of live pairs practice the original base <-> an edited gene value.
+# Other pairs practice edits between varied values; base rehearsal is separate.
+base_transition_fraction: 0.5
 # Gene-transition best.pt must also pass max -> min -> base live sessions.
 transition_validation_source_steps: 512
 transition_validation_steps: 1024

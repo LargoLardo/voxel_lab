@@ -51,6 +51,20 @@ def test_gene_edits_and_holds_continue_saved_destination_states(tmp_path, monkey
     logs = pd.read_csv(run / "logs.csv")
     assert logs.transition_fraction.tolist() == [1, 0, 1]
     assert logs.transition_hold_fraction.tolist() == [0, 1, 0]
+    # A legacy no-change pair is replaced on a hold visit; unaffected evolved
+    # pairs keep growing and the independent base rehearsal pool stays intact.
+    previous["pool"]["genomes"][0] = previous["pool"]["genomes"][1]
+    for key in ("target_occupancy", "target_materials", "target_distances"):
+        previous["pool"][key][0] = previous["pool"][key][1]
+    torch.save(previous, path)
+    base_pool = previous["transition_state"]["pools"]["neutral"]
+    monkeypatch.setattr(trainer.random, "random", lambda: .6)
+    trainer.train({**config, "resume": str(path)}, dimensions=3, conditional=True)
+    upgraded = torch.load(path, weights_only=False)
+    assert (upgraded["pool"]["genomes"][::2] != upgraded["pool"]["genomes"][1::2]).any(1).all()
+    assert upgraded["pool"]["ages"][2:].eq(10).all()
+    for key, value in base_pool.items():
+        torch.testing.assert_close(upgraded["transition_state"]["pools"]["neutral"][key], value)
 
 
 def test_replay_keeps_learned_coverage_and_exact_specialist_base(tmp_path):

@@ -644,6 +644,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             environment_span=initial["environment_span"] if context_channels else 0.0,
             active_gene_names=active_gene_names, families=trained_families,
             **curriculum_sampling_options(initial, config),
+            neutral_genome=TreeGenome.from_dict(recipe.get("neutral_genome", {})) if transition_training else None,
             minimum_branch_voxels=minimum_branch_voxels,
             minimum_leaf_voxels=minimum_leaf_voxels,
         )
@@ -843,6 +844,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                              **curriculum_sampling_options(curriculum, config)} if tree_conditioned else {})
         if batch_kind in replay_pools:
             sampling_options = replay_sampling_options(recipe, neutral=batch_kind == "neutral")
+        elif transition_training:
+            sampling_options["neutral_genome"] = TreeGenome.from_dict(recipe.get("neutral_genome", {}))
         if active_pool and tree_conditioned:
             cursor = transition_state["cursors"][batch_kind] if rehearsal_training else pair_cursor
             pool_batch = active_pool.sample_stratified_pairs(batch, cursor, device, include_environments=bool(context_channels))
@@ -882,6 +885,13 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                     float(config.get("damage_probability", 0)), int(config.get("damage_min_age", maximum)),
                     refresh_visits=pool_batch.refresh_visits,
                 )
+                if transition_batch and current_stage == "gene_transition":
+                    # Upgrade legacy neutral pairs on their next visit, keeping
+                    # correctly labeled evolved states in every other slot.
+                    identical = (genomes[::2] == genomes[1::2]).all(1)
+                    noops = torch.nonzero(identical.repeat_interleave(2), as_tuple=False).flatten()
+                    reseed = torch.unique(torch.cat((reseed, noops)))
+                    damage = damage[~torch.isin(damage, reseed)]
             else:
                 expected_fresh = batch * fresh_fraction
                 fresh = int(expected_fresh) + int(random.random() < expected_fresh % 1)

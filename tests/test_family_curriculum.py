@@ -47,6 +47,26 @@ def test_live_gene_pairs_cover_small_and_large_edits_with_one_gene_changed():
     torch.testing.assert_close(neutral.target_occupancy[::2], neutral.target_occupancy[1::2])
 
 
+def test_live_pairs_never_replace_gene_coverage_with_neutral_pairs():
+    config = {"family_curriculum": "gene_transition", "neutral_fraction": .99,
+              "base_transition_fraction": 1., "family_style_seeds": [42]}
+    values = curriculum_values(99, 100, config)
+    assert values["neutral_fraction"] == 0
+    base = TreeGenome(family="weeping", style_seed=42).with_values({"height": .4})
+    data = sample_counterfactual_family_data(
+        64, 16, 42, families=("weeping",), neutral_genome=base,
+        **curriculum_sampling_options(values, config),
+    )
+    signs = set()
+    for i, (low, high) in enumerate(zip(data.genomes[::2], data.genomes[1::2])):
+        name = FAMILY_GENE_NAMES[i % len(FAMILY_GENE_NAMES)]
+        assert low != high and (low == base or high == base)
+        changed = high if low == base else low
+        assert changed.with_values({name: base.value(name)}) == base
+        signs.add(changed.value(name) > base.value(name))
+    assert signs == {False, True}
+
+
 def test_family_samples_keep_genome_target_environment_and_seed_paired():
     parent = TreeGenome.random(8, family="branching")
     data = sample_family_data(
