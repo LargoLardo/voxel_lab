@@ -30,7 +30,7 @@ from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCr
 from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets
 from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
 from .state_pool import StatePool
-from .transition import base_reference, family_pool, replay_recipe, replay_sampling_options, retention_panel, retention_metrics, retention_failures, transition_rank
+from .transition import base_reference, family_pool, replay_recipe, replay_sampling_options, retention_panel, retention_metrics, retention_failures, inherit_retention, transition_rank
 
 LOGGER = logging.getLogger(__name__)
 
@@ -822,6 +822,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                         for metric in ("target_iou", "material_accuracy", "late_drift"):
                             stricter = min if metric == "late_drift" else max
                             baseline[group][metric] = stricter(baseline[group][metric], metrics[metric])
+                if not restored and source_payload:
+                    inherit_retention(guard, source_payload, source_path)
                 transition_state["retention"] = guard
             write_json(run / "metrics" / "retention_baseline.json", guard)
         context = None

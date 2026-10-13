@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from pathlib import Path
 
@@ -189,6 +190,49 @@ def retention_failures(baseline: dict, current: dict, tolerance: float) -> list[
             if regression > tolerance:
                 failures.append(f"{group}: {metric} regressed by {regression:.4f}")
     return failures
+
+
+def inherit_retention(guard: dict, payload: dict, path) -> None:
+    """Carry comparable earlier limits across handoffs instead of ratcheting down.
+
+    Legacy handoffs saved only the immediate input's varied-growth baseline;
+    follow their initialization chain while available. Future checkpoints carry
+    the combined baseline, so they no longer depend on those external files.
+    """
+    def comparable_settings(settings):
+        return {key: value for key, value in settings.items()
+                if key not in {"panel", "tolerance", "retain_initialized_base"}}
+
+    def group_cases(settings, group):
+        return sorted(json.dumps({key: value for key, value in case.items() if key != "case_id"}, sort_keys=True)
+                      for case in settings.get("panel", [])
+                      if f"{case['genome']['family']}/{case['category']}" == group)
+
+    seen = set()
+    while payload:
+        saved = (payload.get("transition_state") or {}).get("retention")
+        if saved and comparable_settings(saved["settings"]) == comparable_settings(guard["settings"]):
+            changed = False
+            # Translate earlier absolute floors/ceilings to the new tolerance.
+            tolerance_change = guard["settings"]["tolerance"] - saved["settings"]["tolerance"]
+            for group, metrics in guard["baseline"].items():
+                if group not in saved["baseline"] or group_cases(saved["settings"], group) != group_cases(guard["settings"], group):
+                    continue
+                for name in ("target_iou", "material_accuracy", "late_drift"):
+                    old = saved["baseline"][group][name]
+                    value = (min(metrics[name], old - tolerance_change) if name == "late_drift"
+                             else max(metrics[name], old + tolerance_change))
+                    changed |= value != metrics[name]
+                    metrics[name] = value
+            if changed:
+                guard.setdefault("inherited_from", []).append(str(path))
+        source = payload.get("config") or {}
+        origin = source.get("initialize_from_checkpoint") or source.get("initialize_from_specialist") or source.get("resume")
+        if not origin or not Path(origin).is_file() or str(Path(origin).resolve()) in seen:
+            break
+        seen.add(str(Path(origin).resolve()))
+        path = origin
+        payload = torch.load(path, map_location="cpu", weights_only=False)
 
 
 def transition_rank(report) -> tuple[float, float]:

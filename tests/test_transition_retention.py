@@ -159,6 +159,41 @@ def test_retention_cannot_hide_a_forgotten_family_or_nonfinite_state():
     assert "non-finite" in retention_failures(original, current, .05)[0]
 
 
+def test_handoffs_keep_earlier_matching_retention_limits(tmp_path):
+    import copy
+    from morphovoxel.training.transition import inherit_retention, retention_failures
+
+    settings = dict(world_size=16, steps=256, tolerance=.05, panel=[dict(
+        case_id="old", category="variation", genome=TreeGenome(family="weeping").to_dict(), fire_seed=71)])
+    metrics = dict(target_iou=.7, material_accuracy=.8, late_drift=.03, finite_state=1.)
+    old_guard = dict(settings=settings, baseline={"weeping/variation": metrics})
+    original = tmp_path / "original.pt"
+    torch.save(dict(transition_state={"retention": old_guard}, config={}), original)
+    weak_guard = copy.deepcopy(old_guard)
+    weak_guard["baseline"]["weeping/variation"].update(target_iou=.6, late_drift=.16)
+    payload = dict(transition_state={"retention": weak_guard}, config={"initialize_from_checkpoint": str(original)})
+    new_guard = copy.deepcopy(weak_guard)
+    new_guard["settings"]["panel"][0]["case_id"] = "new"  # Names do not change evaluation.
+    new_guard["settings"]["tolerance"] = .1
+    inherit_retention(new_guard, payload, "weak.pt")
+    values = new_guard["baseline"]["weeping/variation"]
+    assert values["target_iou"] == pytest.approx(.75)  # Same .65 floor despite new tolerance.
+    assert values["late_drift"] == pytest.approx(-.02)  # Same .08 ceiling.
+    assert retention_failures(new_guard["baseline"], weak_guard["baseline"], .1)
+    assert str(original) in new_guard["inherited_from"]
+    # Changed evaluation horizons are not numerically comparable.
+    mismatched = copy.deepcopy(weak_guard)
+    mismatched["settings"]["steps"] = 512
+    inherit_retention(mismatched, payload, "weak.pt")
+    assert mismatched["baseline"] == weak_guard["baseline"]
+    # Future handoffs retain the limits even after external ancestors disappear.
+    original.unlink()
+    future = copy.deepcopy(weak_guard)
+    inherit_retention(future, dict(transition_state={"retention": new_guard}), "new.pt")
+    assert future["baseline"]["weeping/variation"]["target_iou"] == pytest.approx(.7)
+    assert future["baseline"]["weeping/variation"]["late_drift"] == pytest.approx(.03)
+
+
 @pytest.mark.parametrize("mode", ["variation", "gene_transition"])
 @pytest.mark.parametrize("kind", ["tree_gene", "tree_family"])
 def test_finetune_protects_initial_gains_and_keeps_original_and_resume_baselines(tmp_path, monkeypatch, mode, kind):
