@@ -30,6 +30,9 @@ transition_validation_steps: 1024
 transition_retention_tolerance: 0.05
 # Protect gains in the input checkpoint as well as the original specialist/base.
 retain_initialized_base: true
+# Optional repair focus: repeat these genes' pairs while retaining every other
+# gene once. Focused pairs use isolated range endpoints; base batches stay 25%.
+# gene_focus_weights: {height: 4, branch_length: 2}
 basic_family_fraction: 0.25
 family_style_seeds: [0, 970806, 1941611, 2912417]
 neutral_fraction: 0.25

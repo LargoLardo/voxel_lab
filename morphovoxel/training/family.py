@@ -216,7 +216,28 @@ def curriculum_sampling_options(values: dict, config: dict) -> dict:
         "isolated_gene_fraction": float(config.get("isolated_gene_fraction", .5)),
         "interior_gene_fraction": float(config.get("interior_gene_fraction", .5)),
         "base_transition_fraction": float(config.get("base_transition_fraction", .5)) if values["curriculum_stage"] == "gene_transition" else 0.,
+        "focus_genes": tuple(gene_focus_weights(config)) if values["curriculum_stage"] != "basics" else (),
     }
+
+
+def gene_focus_weights(config: dict) -> dict[str, int]:
+    """Extra pool coverage for weak genes; never remove another gene or family."""
+    weights = config.get("gene_focus_weights", {})
+    if not isinstance(weights, dict) or any(
+        name not in FAMILY_GENE_NAMES or isinstance(weight, bool)
+        or not isinstance(weight, int) or not 1 <= weight <= 16
+        for name, weight in weights.items()
+    ):
+        raise ValueError("gene_focus_weights must map shape gene names to integers from 1 to 16")
+    if weights and config.get("family_curriculum") not in {"variation", "gene_transition"}:
+        raise ValueError("gene_focus_weights requires variation or gene_transition")
+    return weights
+
+
+def gene_condition_schedule(families: Sequence[str], weights: dict[str, int]) -> list[int]:
+    return [TREE_FAMILIES.index(family) * len(FAMILY_GENE_NAMES) + index
+            for family in families for index, name in enumerate(FAMILY_GENE_NAMES)
+            for _ in range(weights.get(name, 1))]
 
 
 def sample_transition_destinations(
@@ -320,6 +341,7 @@ def sample_counterfactual_family_data(
     isolated_gene_fraction: float = 0.0,
     interior_gene_fraction: float = 0.0,
     base_transition_fraction: float = 0.0,
+    focus_genes: Sequence[str] = (),
     neutral_genome: TreeGenome | None = None,
     fixed_environment: EnvironmentSpec | None = None,
     environment_span: float = 0.0,
@@ -346,6 +368,8 @@ def sample_counterfactual_family_data(
     names = tuple(active_gene_names)
     if not names or len(set(names)) != len(names) or set(names) - set(specs):
         raise ValueError("active_gene_names must contain unique known genes")
+    if set(focus_genes) - set(names):
+        raise ValueError("focus_genes must be active gene names")
     if not families or len(set(families)) != len(families) or set(families) - set(TREE_FAMILIES):
         raise ValueError("families must contain unique known tree families")
     # Keep globally stable condition IDs for checkpoint pools and replacements.
@@ -364,13 +388,14 @@ def sample_counterfactual_family_data(
     for pair_index, condition in enumerate(chosen):
         family = TREE_FAMILIES[condition // len(names)]
         gene_name = names[condition % len(names)]
-        neutral = genome_span == 0 or (neutral_fraction > 0 and rng.random() < neutral_fraction)
+        focused = gene_name in focus_genes
+        neutral = genome_span == 0 or (not focused and neutral_fraction > 0 and rng.random() < neutral_fraction)
         base_transition = not neutral and base_transition_fraction > 0 and rng.random() < base_transition_fraction
-        isolated = not neutral and isolated_gene_fraction > 0 and rng.random() < isolated_gene_fraction
-        interior = not neutral and (random_gene_values or (interior_gene_fraction > 0 and rng.random() < interior_gene_fraction))
+        isolated = not neutral and (focused or (isolated_gene_fraction > 0 and rng.random() < isolated_gene_fraction))
+        interior = not neutral and not focused and (random_gene_values or (interior_gene_fraction > 0 and rng.random() < interior_gene_fraction))
         for attempt in range(128):
             sample_seed = int(rng.integers(0, 2**31))
-            base = (replace(neutral_genome, family=family) if (neutral or base_transition) and neutral_genome is not None else
+            base = (replace(neutral_genome, family=family) if (neutral or base_transition or focused) and neutral_genome is not None else
                     TreeGenome.random(sample_seed, family=family, span=0.0 if neutral or isolated or base_transition else background_span, locked=locked))
             if style_seeds is not None and (neutral or isolated or base_transition or rng.random() >= style_random_fraction):
                 base = replace(base, style_seed=int(rng.choice(style_seeds)))

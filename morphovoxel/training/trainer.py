@@ -28,7 +28,7 @@ from ..targets.morphology_library import save_target
 from ..utils import create_run_directory, metadata, steps_per_second, write_json, write_live_preview
 from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCriteria, build_candidate_panel, build_gene_response_panel, build_gene_transition_panel, build_transition_panel, build_validation_panel, validate_panel, validate_gene_transition_sessions
 from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets
-from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
+from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, gene_focus_weights, gene_condition_schedule, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
 from .state_pool import StatePool
 from .transition import base_reference, family_pool, replay_recipe, replay_sampling_options, retention_panel, retention_metrics, retention_failures, inherit_retention, transition_rank
 
@@ -384,6 +384,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             raise ValueError("single-tree gene training supports variation or gene_transition only")
     tree_specialist = model_kind == "tree_specialist"
     phase_two = config.get("family_curriculum") is not None
+    focus_weights = gene_focus_weights(config)
     iterations = int(config.get("iterations", 10))
     if phase_two:
         if not tree_conditioned:
@@ -491,6 +492,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             expected_model_kind=model_kind,
         )
         start = int(restored["step"])
+        if focus_weights != (restored.get("config") or {}).get("gene_focus_weights", {}):
+            raise ValueError("gene_focus_weights changed; use initialize_from_checkpoint for a fresh pool and optimizer")
         _restore_rng_state(restored.get("rng"))
         validation_changed = ((tree_conditioned or tree_specialist)
                               and (restored.get("config") or {}).get("tree_validation_version") != VALIDATION_SCHEMA_VERSION)
@@ -623,6 +626,10 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     else:
         pool_size = max(configured_pool_size, batch) if configured_pool_size else 0
     active_gene_names = FAMILY_GENE_NAMES + ENVIRONMENT_GENE_NAMES if train_light_tropism else FAMILY_GENE_NAMES
+    condition_schedule = gene_condition_schedule(trained_families, focus_weights) if focus_weights else None
+    if condition_schedule:
+        cycle_size = 2 * len(condition_schedule)
+        pool_size = ((pool_size + cycle_size - 1) // cycle_size) * cycle_size
     minimum_branch_voxels = int(config.get("minimum_branch_voxels", 1))
     minimum_leaf_voxels = int(config.get("minimum_leaf_voxels", 1))
     if minimum_branch_voxels < 0 or minimum_leaf_voxels < 0:
@@ -643,8 +650,10 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             genome_span=initial["genome_span"],
             environment_span=initial["environment_span"] if context_channels else 0.0,
             active_gene_names=active_gene_names, families=trained_families,
+            condition_ids=([condition_schedule[i % len(condition_schedule)] for i in range(pool_size // 2)]
+                           if condition_schedule else None),
             **curriculum_sampling_options(initial, config),
-            neutral_genome=TreeGenome.from_dict(recipe.get("neutral_genome", {})) if transition_training else None,
+            neutral_genome=TreeGenome.from_dict(recipe.get("neutral_genome", {})) if rehearsal_training else None,
             minimum_branch_voxels=minimum_branch_voxels,
             minimum_leaf_voxels=minimum_leaf_voxels,
         )
@@ -672,13 +681,16 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             raise ValueError("checkpoint pool contains a different tree family; start a fresh gene curriculum")
     replay_pools = {}
     if rehearsal_training:
+        # Focus duplicates only main-pool conditions. Original rehearsal stays
+        # balanced and retains its own unmodified genes, styles and targets.
+        replay_size = max(batch, 2 * len(trained_families) * len(FAMILY_GENE_NAMES)) if focus_weights else pool_size
         for index, label in enumerate(("neutral", "variation") if transition_training else ("neutral",)):
             saved_pool = transition_state.get("pools", {}).get(label)
             if saved_pool and not config.get("reset_pool_on_resume", False):
                 replay_pools[label] = _restore_pool(saved_pool)
-            if label not in replay_pools or len(replay_pools[label].states) < pool_size:
+            if label not in replay_pools or len(replay_pools[label].states) < replay_size:
                 data = sample_counterfactual_family_data(
-                    pool_size // 2, size, seed + 30_000 + index,
+                    replay_size // 2, size, seed + 30_000 + index,
                     active_gene_names=active_gene_names, families=trained_families,
                     **replay_sampling_options(recipe, neutral=label == "neutral"),
                     minimum_branch_voxels=minimum_branch_voxels,
@@ -844,7 +856,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                              **curriculum_sampling_options(curriculum, config)} if tree_conditioned else {})
         if batch_kind in replay_pools:
             sampling_options = replay_sampling_options(recipe, neutral=batch_kind == "neutral")
-        elif transition_training:
+        elif rehearsal_training:
             sampling_options["neutral_genome"] = TreeGenome.from_dict(recipe.get("neutral_genome", {}))
         if active_pool and tree_conditioned:
             cursor = transition_state["cursors"][batch_kind] if rehearsal_training else pair_cursor

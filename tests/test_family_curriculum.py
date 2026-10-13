@@ -8,7 +8,7 @@ from morphovoxel.genomes import FAMILY_GENE_NAMES, TREE_FAMILIES, TREE_GENE_SPEC
 from morphovoxel.model_3d import NeuralCA3D
 from morphovoxel.state import StateLayout
 from morphovoxel.targets.targets_3d import TREE_TARGET_VERSION
-from morphovoxel.training.family import curriculum_sampling_options, curriculum_values, sample_counterfactual_family_data, sample_family_data
+from morphovoxel.training.family import curriculum_sampling_options, curriculum_values, gene_focus_weights, gene_condition_schedule, sample_counterfactual_family_data, sample_family_data
 from morphovoxel.training.state_pool import StatePool
 from morphovoxel.training.trainer import _paired_pool_actions, train
 
@@ -65,6 +65,34 @@ def test_live_pairs_never_replace_gene_coverage_with_neutral_pairs():
         assert changed.with_values({name: base.value(name)}) == base
         signs.add(changed.value(name) > base.value(name))
     assert signs == {False, True}
+
+
+def test_focus_keeps_all_conditions_and_practices_isolated_endpoints():
+    config = {"family_curriculum": "variation", "gene_focus_weights": {"height": 4, "branch_length": 2},
+              "neutral_fraction": .99, "interior_gene_fraction": 1., "initial_genome_span": 1.}
+    weights = gene_focus_weights(config)
+    conditions = gene_condition_schedule(TREE_FAMILIES, weights)
+    assert len(conditions) == 48
+    assert set(conditions) == set(range(32))
+    assert Counter(conditions)[0] == 4 and Counter(conditions)[4] == 2
+    values = curriculum_values(99, 100, config)
+    base = TreeGenome().with_values({"canopy_spread": .2})
+    data = sample_counterfactual_family_data(
+        len(conditions), 16, 42, condition_ids=conditions, neutral_genome=base,
+        **curriculum_sampling_options(values, config),
+    )
+    for condition, low, high in zip(conditions, data.genomes[::2], data.genomes[1::2]):
+        name = FAMILY_GENE_NAMES[condition % 8]
+        if name in weights:
+            assert low.value(name) == -1 and high.value(name) == 1
+            assert low.value("canopy_spread") == high.value("canopy_spread") == .2
+            assert low.with_values({name: 1}) == high
+
+
+@pytest.mark.parametrize("weights", [[], {"typo": 2}, {"height": 0}, {"height": True}, {"height": 2.5}, {"height": 17}])
+def test_focus_rejects_invalid_weights(weights):
+    with pytest.raises(ValueError, match="gene_focus_weights"):
+        gene_focus_weights({"family_curriculum": "variation", "gene_focus_weights": weights})
 
 
 def test_family_samples_keep_genome_target_environment_and_seed_paired():

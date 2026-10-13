@@ -414,7 +414,8 @@ def test_phase_two_dashboard_keeps_curriculum_and_checkpoint_selection_in_yaml()
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is required to execute the dashboard JavaScript regression check")
-    functions = [re.search(r"function syncFamilyCurriculum\(.*?\n\}", HTML, re.DOTALL).group()]
+    functions = [re.search(r"function syncFamilyCurriculum\(.*?\n\}", HTML, re.DOTALL).group(),
+                 re.search(r"function setGeneFocus\(.*?\n\}", HTML, re.DOTALL).group()]
     functions.append(re.search(r"const dependencySpecs=\{.*?\};", HTML, re.DOTALL).group())
     functions.append(next(line for line in HTML.splitlines() if line.startswith("dependencySpecs['tree_family_finetune.yaml']=")))
     functions.extend(
@@ -453,6 +454,18 @@ for(const mode of ['full','basics','variation','transition','gene_transition']){
 }
 }
 $('#configSelect').value='tree_family.yaml';
+$('#editor').value='family_curriculum: variation\nretain_initialized_base: true\ngene_focus_weights:\n  height: 2\n  branch_length: 3\n';
+syncFamilyCurriculum();
+assert.equal($('#geneFocus').value,'custom');
+setGeneFocus('height_branch');
+syncFamilyCurriculum();
+assert.equal($('#geneFocus').value,'height_branch');
+assert.equal($('#geneFocusField').hidden,false);
+assert.match($('#editor').value,/retain_initialized_base: true/);
+assert.doesNotMatch($('#editor').value,/height: 2|branch_length: 3/);
+setGeneFocus('');
+syncFamilyCurriculum();
+assert.equal($('#geneFocus').value,'');
 $('#editor').value+='resume: old.pt\ninitialize_from_specialist: old.pt\n';
 setDependencyCheckpoint('runs/basic_families/checkpoints/best.pt');
 assert.doesNotMatch($('#editor').value,/^resume:|^initialize_from_specialist:/m);

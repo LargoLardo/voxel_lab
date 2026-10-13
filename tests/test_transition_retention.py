@@ -232,12 +232,16 @@ def test_finetune_protects_initial_gains_and_keeps_original_and_resume_baselines
     save_checkpoint(source, model_type(6, 4, TreeGenome.model_size(), 1, 0), config=source_config)
     config = dict(source_config, run_name="finetune", runs_root=str(tmp_path), family_curriculum=mode,
                   initialize_from_checkpoint=str(source), retain_initialized_base=True,
+                  gene_focus_weights={"height": 4, "branch_length": 2},
                   device="cpu", world_size=12, batch_size=2, iterations=2, rollout_steps=1,
                   persistence_steps=1, transition_source_steps=1, validation_steps=1,
                   validation_recovery_steps=1, validation_every=1, validation_fire_seeds=[71], family_style_seeds=[0])
     run = trainer.train(config, dimensions=3, conditional=True)
     latest = run / "checkpoints/latest.pt"
     payload = torch.load(latest, weights_only=False)
+    families = 1 if kind == "tree_gene" else 4
+    assert len(payload["pool"]["states"]) == 24 * families
+    assert len(payload["transition_state"]["pools"]["neutral"]["states"]) == 16 * families
     guard = payload["transition_state"]["retention"]
     for group, values in guard["baseline"].items():
         if group.endswith("/neutral"):
@@ -247,6 +251,10 @@ def test_finetune_protects_initial_gains_and_keeps_original_and_resume_baselines
     assert not rows[rows.step == 1].eligible.any()
     assert rows[rows.step == 2].eligible.all()
     assert torch.load(run / "checkpoints/best.pt", weights_only=False)["step"] == 2
+
+    with pytest.raises(ValueError, match="gene_focus_weights changed"):
+        trainer.train({**config, "initialize_from_checkpoint": None, "resume": str(latest),
+                       "gene_focus_weights": {}}, dimensions=3, conditional=True)
 
     # A resume must not remeasure .90 and quietly lower the floor to .85.
     neutral_values = iter(((.86, .94),))
