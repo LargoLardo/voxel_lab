@@ -7,6 +7,24 @@ import torch
 from torch.nn import functional as F
 
 from ..state import StateLayout
+from ..rollout import rollout
+
+
+def seed_stability_loss(model, state: torch.Tensor, steps: int, layout: StateLayout,
+                        genome=None, context=None, *, state_limit: float = 4., shared_fire_pairs: bool = False):
+    """Penalize transient seed-growth spikes without asking a seed to be a tree."""
+    if steps < 1:
+        raise ValueError("seed stability requires positive steps")
+    penalties = []
+    def measure(step, current):
+        if not step:
+            return
+        excess = F.relu(current.abs() - state_limit).square().flatten(1)
+        occupancy = current[:, layout.occupancy]
+        outside = (F.relu(-occupancy).square() + F.relu(occupancy - 1).square()).flatten(1)
+        penalties.append(excess.mean() + excess.amax(1).mean() + outside.mean() + outside.amax(1).mean())
+    rollout(model, state, steps, genome, context=context, shared_fire_pairs=shared_fire_pairs, on_step=measure)
+    return torch.stack(penalties).mean()
 
 
 def _soft_overlap(

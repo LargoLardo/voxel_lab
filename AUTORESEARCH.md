@@ -38,7 +38,8 @@ continues unattended only through the queued experiments, not indefinite AI work
    averages alone hide broken genes. Check active dashboard jobs first.
 2. Form one small, falsifiable hypothesis from those failures. Append a unique
    trial with a short explanation and overrides to the campaign YAML. The
-   default budget is two 250-update trials; the total queue is explicitly capped.
+   initial queue was two 250-update trials; a third seed-stability experiment
+   was added from their evidence. The total queue is explicitly capped.
    All trials use fresh optimizers/pools and the currently retained incumbent.
 3. Commit code/config changes before running. Each trial records git revision,
    exact effective YAML, source/checkpoint SHA256, full metrics and elapsed time.
@@ -54,7 +55,11 @@ continues unattended only through the queued experiments, not indefinite AI work
 
 Trial overrides are deliberately limited to learning rate, iterations, rollout/
 persistence lengths and weight, fresh fraction, gene focus, loss weights,
-isolated/interior sampling, curriculum and live-pair settings. The baseline,
+isolated/interior sampling, curriculum, live-pair settings and the opt-in
+`seed_stability_weight`/`seed_stability_steps` auxiliary loss. This adds a short
+fresh-seed rollout for one current pair, penalizing state/occupancy bounds at
+each step without supervising an early seed against a mature tree. It is off by
+default and does not replace the ordinary shape/rehearsal losses. The baseline,
 benchmark implementation, device and training template are immutable within a
 campaign. Changing those requires a new campaign name and baseline evaluation.
 Existing trial definitions are immutable; append, do not rewrite history.
@@ -102,6 +107,9 @@ batches remain one in four in both curricula; `retain_initialized_base: true`
 and the original specialist's carried retention limits remain mandatory.
 
 ## Where the project is today (2026-10-13)
+
+Read the latest [tracked experiment notes](reports/weeping_autoresearch.md) and
+the active campaign artifacts before choosing another experiment.
 
 Backup branch **`backup/pre-autoresearch-2026-10-13`** preserves `f510ffd`.
 Work continues on `main`. Initial candidate:

@@ -27,7 +27,7 @@ from ..targets.targets_3d import TREE_TARGET_VERSION
 from ..targets.morphology_library import save_target
 from ..utils import create_run_directory, metadata, steps_per_second, write_json, write_live_preview
 from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCriteria, build_candidate_panel, build_gene_response_panel, build_gene_transition_panel, build_transition_panel, build_validation_panel, validate_panel, validate_gene_transition_sessions
-from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets
+from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets, seed_stability_loss
 from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, gene_focus_weights, gene_condition_schedule, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
 from .state_pool import StatePool
 from .transition import base_reference, family_pool, replay_recipe, replay_sampling_options, retention_panel, retention_metrics, retention_failures, inherit_retention, transition_rank
@@ -603,6 +603,12 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     validation_start = int(config.get("validation_start", max(maximum, validation_steps // 4)))
     validation_interval = int(config.get("validation_interval", 32))
     state_limit = float(config.get("state_limit", 4.0))
+    seed_stability_weight = float(config.get("seed_stability_weight", 0.))
+    seed_stability_steps = config.get("seed_stability_steps", 4)
+    if not np.isfinite(seed_stability_weight) or seed_stability_weight < 0:
+        raise ValueError("seed_stability_weight must be finite and nonnegative")
+    if isinstance(seed_stability_steps, bool) or not isinstance(seed_stability_steps, int) or not 1 <= seed_stability_steps <= 16:
+        raise ValueError("seed_stability_steps must be an integer within [1, 16]")
     default_capture_every = max(1, int(maximum) // 12)
     capture_every = max(1, int(config.get("frame_every", default_capture_every)))
     live_preview = bool(config.get("live_preview", False))
@@ -1054,6 +1060,20 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 loss = loss + float(config.get("persistence_weight", 1.0)) * float(
                     config.get("counterfactual_weight", 1.0)
                 ) * persistence_counterfactual
+        if seed_stability_weight:
+            # One current pair (or one neutral/specialist) keeps this independent
+            # of pool age and cheap. No early target-shape supervision or pool writes.
+            count = 2 if paired_rollout else 1
+            fresh = seed_state(
+                1, size, layout, dimensions=dimensions, seed_size=int(config.get("seed_size", 1)),
+                noise=float(config.get("seed_noise", 0)), random_seed=seed + micro_step, device=device,
+            ).repeat_interleave(count, 0)
+            components["seed_stability"] = seed_stability_loss(
+                model, fresh, seed_stability_steps, layout,
+                genomes[:count] if genomes is not None else None, context[:count] if context is not None else None,
+                state_limit=state_limit, shared_fire_pairs=paired_rollout,
+            )
+            loss = loss + seed_stability_weight * components["seed_stability"]
         if rehearsal_active:
             components["transition_fraction"] = loss.new_tensor(float(transition_edit))
             components["transition_hold_fraction"] = loss.new_tensor(float(transition_batch and not transition_edit))

@@ -20,3 +20,11 @@ trials:
       learning_rate: 0.0001
       gene_focus_weights: {height: 4, branch_length: 2}
       persistence_steps: [32, 64]
+  - id: seed_stability
+    hypothesis: The largest hidden-state spike occurs at growth step two; a short seed-only bounds penalty should reduce it while the existing mature-shape losses and base rehearsal preserve the tree.
+    overrides:
+      iterations: 250
+      learning_rate: 0.000025
+      gene_focus_weights: {height: 4, branch_length: 2}
+      seed_stability_weight: 0.01
+      seed_stability_steps: 4

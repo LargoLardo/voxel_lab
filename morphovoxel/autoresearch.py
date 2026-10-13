@@ -55,7 +55,8 @@ def training_config(settings: dict, trial: dict, source: str, run_name: str) -> 
     allowed = {"learning_rate", "iterations", "rollout_steps", "persistence_steps",
                "persistence_weight", "fresh_fraction", "gene_focus_weights", "loss_weights",
                "isolated_gene_fraction", "interior_gene_fraction", "family_curriculum",
-               "base_transition_fraction", "transition_fresh_fraction", "transition_source_steps"}
+               "base_transition_fraction", "transition_fresh_fraction", "transition_source_steps",
+               "seed_stability_weight", "seed_stability_steps"}
     if set(overrides) - allowed:
         raise ValueError(f"unsupported experiment overrides: {sorted(set(overrides) - allowed)}")
     config.update({key: value for key, value in overrides.items() if key != "loss_weights"})

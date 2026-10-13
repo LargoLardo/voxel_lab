@@ -366,6 +366,18 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         log = ""
     live = None
     live_path = job.get("live_path")
+    training_log = log
+    if job["config"] == "weeping_autoresearch.yaml":
+        # Each candidate has its own loss window and preview, but shares the
+        # campaign's process group, pause/stop controls and complete log.
+        training_log = log.rsplit("RESEARCH trial=", 1)[-1]
+        try:
+            research = json.loads((job["runs_root"] / job["run_name"] / "research.json").read_text())
+            active_run = research["trials"][-1]["config"]["run_name"]
+            if RUN_NAME.fullmatch(active_run):
+                live_path = job["runs_root"] / active_run / "visualizations/live.png"
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
     if live_path and live_path.is_file():
         try:
             progress = json.loads(live_path.with_suffix(".json").read_text(encoding="utf-8"))
@@ -376,7 +388,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
             **progress,
             "url": "/media/" + quote(relative, safe="/") + f"?v={live_path.stat().st_mtime_ns}",
         }
-    progress = _training_progress(job, log, running=status == "running")
+    progress = _training_progress(job, training_log, running=status == "running")
     if status == "paused" and progress:
         progress["iterations_per_second"] = 0.0
     return {

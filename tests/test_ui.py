@@ -594,6 +594,24 @@ def test_job_training_stats_work_without_previews_and_survive_log_tail_truncatio
     assert progress["iterations_per_second"] > 0
 
 
+def test_research_progress_uses_current_trial_loss_and_preview(tmp_path):
+    from types import SimpleNamespace
+    log = tmp_path / "job.log"
+    log.write_text("RESEARCH trial=first\nINFO step=1 loss=90\nRESEARCH trial=second\nINFO step=1 loss=2\n")
+    campaign = tmp_path / "research"
+    campaign.mkdir()
+    (campaign / "research.json").write_text(json.dumps({"trials": [{"config": {"run_name": "research_02"}}]}))
+    preview = tmp_path / "research_02/visualizations/live.png"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"image")
+    job = dict(id="test", config="weeping_autoresearch.yaml", run_name="research", command="research", started="now",
+               process=SimpleNamespace(poll=lambda: None), log_path=log, runs_root=tmp_path)
+    view = _job_view(job)
+    assert view["progress"]["average_loss"] == 2
+    assert view["progress"]["completed_iterations"] == 1
+    assert "research_02/visualizations/live.png" in view["live"]["url"]
+
+
 def test_pause_clears_rate_window_without_losing_loss_history(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from morphovoxel.ui import _set_job_paused

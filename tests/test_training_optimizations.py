@@ -12,12 +12,36 @@ from morphovoxel.rollout import rollout
 from morphovoxel.state import StateLayout
 from morphovoxel.targets import make_tree_target
 from morphovoxel.training.family import family_style_seeds
-from morphovoxel.training.losses import _soft_overlap, counterfactual_loss, morphology_loss, prepare_morphology_targets
+from morphovoxel.training.losses import _soft_overlap, counterfactual_loss, morphology_loss, prepare_morphology_targets, seed_stability_loss
 
 
 DEVICES = ["cpu", pytest.param("mps", marks=pytest.mark.skipif(
     not torch.backends.mps.is_available(), reason="Apple GPU unavailable",
 ))]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_seed_stability_backpropagates_through_a_spike_that_disappears_by_the_end(device):
+    class Transient(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.spike = torch.nn.Parameter(torch.tensor(6., device=device))
+            self.calls = 0
+
+        def forward(self, state, genome=None, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return torch.cat((state[:, :2], state[:, 2:] + self.spike), dim=1)
+            return state * 0
+
+    model = Transient()
+    initial = torch.zeros(1, 3, 2, 2, 2, device=device)
+    layout = StateLayout(materials=1, hidden=1)
+    loss = seed_stability_loss(model, initial, 2, layout)
+    assert float(loss.detach()) > 0  # An endpoint-only penalty would be zero.
+    loss.backward()
+    assert float(model.spike.grad) > 0
+    assert not initial.any()
 
 
 @pytest.mark.parametrize("device", DEVICES)
