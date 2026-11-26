@@ -315,6 +315,25 @@ def test_variation_rehearses_original_specialist_separately_from_new_styles(tmp_
     assert updated["transition_state"]["pools"]["neutral"]["ages"].max() == 4
 
 
+def test_variation_ablation_can_disable_dedicated_base_batches(tmp_path):
+    from morphovoxel.model_3d import NeuralCA3D
+
+    source = tmp_path / "specialist.pt"
+    save_checkpoint(source, NeuralCA3D(6, 4, 0, 1), step=8000, config={
+        "model_kind": "tree_specialist", "tree_genome": TreeGenome(family="weeping", style_seed=42).to_dict(),
+        "hidden_channels": 1, "hidden_layers": [4], "materials": 4, "fire_rate": 1.,
+    })
+    config = dict(run_name="no_rehearsal", runs_root=str(tmp_path), model_kind="tree_family",
+                  family_curriculum="variation", initialize_from_checkpoint=str(source),
+                  device="cpu", world_size=12, batch_size=8, pool_size=16, base_rehearsal=False,
+                  iterations=4, rollout_steps=1, persistence_steps=1, validation_steps=0,
+                  family_style_seeds=[970806])
+    run = trainer.train(config)
+    assert not pd.read_csv(run / "logs.csv").neutral_rehearsal_fraction.any()
+    with pytest.raises(ValueError, match="only supported for variation"):
+        trainer.train({**config, "run_name": "live", "family_curriculum": "gene_transition"})
+
+
 def test_legacy_variation_recovers_original_reference_and_handoffs_keep_it(tmp_path):
     from morphovoxel.checkpointing import initialize_tree_family
     from morphovoxel.model_3d import NeuralCA3D

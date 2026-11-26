@@ -442,6 +442,12 @@ def train(config: dict) -> Path:
         curriculum_values(start - curriculum_start, curriculum_iterations, config)
     transition_training = config.get("family_curriculum") in {"transition", "gene_transition"}
     rehearsal_training = transition_training or config.get("family_curriculum") in {"variation", "full"}
+    # Dedicated original-base batches (one in four) during variation; off only for ablations.
+    base_rehearsal = config.get("base_rehearsal", True)
+    if not isinstance(base_rehearsal, bool):
+        raise ValueError("base_rehearsal must be true or false")
+    if not base_rehearsal and transition_training:
+        raise ValueError("base_rehearsal: false is only supported for variation curricula")
     transition_state = None
     transition_source_steps = config.get("transition_source_steps", 128)
     if rehearsal_training:
@@ -767,7 +773,7 @@ def train(config: dict) -> Path:
         if transition_training:
             choice = random.random()
             batch_kind = "neutral" if choice < .25 else "variation" if choice < .5 else "transition"
-        elif rehearsal_active and micro_step % 4 == 0:
+        elif rehearsal_active and base_rehearsal and micro_step % 4 == 0:
             batch_kind = "neutral"
         transition_batch = transition_training and batch_kind == "transition"
         # Gene edits share a pool with holds: continue the edited state before

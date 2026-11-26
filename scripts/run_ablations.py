@@ -1,0 +1,184 @@
+"""Train, benchmark, and summarize the weeping 16³ ablations, one run at a time.
+
+All runs start from runs/WEEPING_SPEC/checkpoints/best.pt with configs/tree_family.yaml:
+  pair_on / pair_off   variation, counterfactual_weight 1 vs 0, seeds 0-2
+  rehearsal_off        variation without the dedicated base batches, seeds 0-2 (pair_on is "on")
+  live                 gene_transition from each pair_on checkpoint, seeds 0-2
+  magnitude_0.1 / _1   variation with loss_weights.magnitude 0.1 / 1 (0.01 is pair_on), seed 0
+
+Each final latest.pt is scored on the fixed benchmark (morphovoxel.research_eval).
+Live runs and their pair_on sources are also scored on the 32 weeping cases of the
+gene-transition validation panel. Finished steps are skipped; an interrupted run
+resumes from its latest checkpoint. --pilot runs pair_on/pair_off at 2,000 updates.
+Writes runs/ABLATIONS[_PILOT]/summary.md and results.json after every run.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+from morphovoxel.config import load_config, save_config
+from morphovoxel.lab import LabSession
+from morphovoxel.metrics import paired_bootstrap_interval
+from morphovoxel.validation import ValidationCriteria, build_gene_transition_panel, validate_panel
+
+ROOT = Path(__file__).resolve().parents[1]
+SPECIALIST = "runs/WEEPING_SPEC/checkpoints/best.pt"
+SEEDS = (0, 1, 2)
+METRICS = ("gene_response", "mean_iou", "worst_iou", "base_iou_style42", "max_state", "mean_drift",
+           "retention_iou_start", "retention_iou_end", "edit_accuracy", "destination_iou", "source_iou")
+
+
+def plan(pilot: bool) -> list[tuple[str, dict]]:
+    base = load_config(ROOT / "configs/tree_family.yaml")
+    base.update(family_curriculum="variation", initialize_from_checkpoint=SPECIALIST, live_preview=False)
+    if pilot:
+        base["iterations"] = 2000
+        return [("PILOT_pair_on_s0", {**base, "seed": 0}),
+                ("PILOT_pair_off_s0", {**base, "seed": 0, "counterfactual_weight": 0.0})]
+    runs = []
+    for seed in SEEDS:
+        runs += [(f"pair_on_s{seed}", {**base, "seed": seed}),
+                 (f"pair_off_s{seed}", {**base, "seed": seed, "counterfactual_weight": 0.0})]
+    runs += [(f"rehearsal_off_s{seed}", {**base, "seed": seed, "base_rehearsal": False}) for seed in SEEDS]
+    runs += [(f"live_s{seed}", {**base, "seed": seed, "family_curriculum": "gene_transition",
+                                "initialize_from_checkpoint": f"runs/ABL_pair_on_s{seed}/checkpoints/latest.pt"})
+             for seed in SEEDS]
+    runs += [(f"magnitude_{weight:g}_s0", {**base, "seed": 0, "loss_weights": {**base["loss_weights"], "magnitude": weight}})
+             for weight in (0.1, 1.0)]
+    return runs
+
+
+def train(run: Path, config: dict, configs: Path) -> None:
+    metadata = run / "metadata.json"
+    if metadata.is_file() and "training_seconds" in json.loads(metadata.read_text()):
+        return
+    config = {**config, "run_name": run.name, "runs_root": "runs"}
+    latest = run / "checkpoints/latest.pt"
+    if latest.is_file():
+        step = int(torch.load(latest, map_location="cpu", weights_only=False)["step"])
+        config.pop("initialize_from_checkpoint")
+        config.update(resume=str(latest.relative_to(ROOT)), iterations=config["iterations"] - step)
+        print(f"ABLATION resume {run.name} from step {step}", flush=True)
+    elif run.exists():
+        raise RuntimeError(f"{run} is incomplete and has no checkpoint; move it aside to retrain")
+    path = configs / f"{run.name}.yaml"
+    save_config(config, path)
+    print(f"ABLATION train {run.name}", flush=True)
+    subprocess.run([sys.executable, "-m", "morphovoxel.train", "--config", str(path)], cwd=ROOT, check=True)
+
+
+def benchmark(run: Path) -> dict:
+    path = run / "benchmark.json"
+    if not path.is_file():
+        subprocess.run([sys.executable, "-m", "morphovoxel.autoresearch", "--config", "configs/weeping_autoresearch.yaml",
+                        "--evaluate", str(run / "checkpoints/latest.pt"), "--output", str(path)], cwd=ROOT, check=True)
+    return json.loads(path.read_text())
+
+
+def edit_eval(run: Path) -> dict:
+    """Live gene edits from a grown tree: 8 genes x 2 sizes x 2 directions, fixed seeds."""
+    path = run / "edit_eval.json"
+    if path.is_file():
+        return json.loads(path.read_text())
+    lab = LabSession.from_run(run, requested_checkpoint="latest.pt")
+    panel = [case for case in build_gene_transition_panel(style_seeds=(0, 970806, 1941611, 2912417), fire_seeds=(100042, 74001))
+             if case.genome.family == "weeping"]
+    report = validate_panel(lab.model, panel, layout=lab.layout, world_size=16, steps=256, recovery_steps=64,
+                            device=lab.device, criteria=ValidationCriteria(min_steps=256, min_recovery_steps=64))
+    rows = [{"case": trial.case.case_id, **trial.metrics} for trial in report.trials]
+    edited = [row["transition_edit_accuracy"] for row in rows if row.get("transition_edited_voxels", 0) > 0]
+    result = {"rows": rows, "edited_cases": len(edited), "edit_accuracy": float(np.mean(edited)),
+              "destination_iou": float(np.mean([row["target_iou"] for row in rows])),
+              "source_iou": float(np.mean([row["source_target_iou"] for row in rows]))}
+    path.write_text(json.dumps(result, indent=2))
+    return result
+
+
+def measure(run: Path) -> dict:
+    report = benchmark(run)
+    final = [row for row in report["rows"] if row["steps"] == 1024]
+    values = {key: report["summary"][key] for key in ("gene_response", "mean_iou", "worst_iou", "max_state", "mean_drift")}
+    values["base_iou_style42"] = float(np.mean([row["iou"] for row in final if row["case"] == "base" and row["style"] == 42]))
+    baseline, retention = run / "metrics/retention_baseline.json", run / "metrics/retention_validation.csv"
+    if baseline.is_file() and retention.is_file():
+        groups = json.loads(baseline.read_text())["baseline"]
+        values["retention_iou_start"] = float(np.mean([group["target_iou"] for group in groups.values()]))
+        rows = pd.read_csv(retention)
+        values["retention_iou_end"] = float(rows[rows.step == rows.step.max()].target_iou.mean())
+    return values
+
+
+def paired_cases(left: list[Path], right: list[Path], field: str, *, base_only: bool = False) -> list[tuple[float, float]]:
+    """Match final benchmark cases by training seed, case, style and fire seed; one row per gene pair."""
+    def keep(row):
+        if row["steps"] != 1024 or row[field] is None or (base_only and row["case"] != "base"):
+            return False
+        # Both members of a gene pair carry the same response; count the pair once.
+        return field != "gene_response" or float(row["case"].rsplit(":", 1)[-1]) < 0
+    pairs = []
+    for a, b in zip(left, right):
+        rows = [{(r["case"], r["style"], r["fire_seed"]): r[field] for r in json.loads((run / "benchmark.json").read_text())["rows"] if keep(r)}
+                for run in (a, b)]
+        pairs += [(rows[0][key], rows[1][key]) for key in sorted(rows[0].keys() & rows[1].keys())]
+    return pairs
+
+
+def summarize(out: Path, results: dict[str, dict]) -> None:
+    arms: dict[str, list[str]] = {}
+    for name in results:
+        arms.setdefault(name.rsplit("_s", 1)[0], []).append(name)
+    lines = ["| Arm | n | " + " | ".join(METRICS) + " |", "|---|---:|" + "---:|" * len(METRICS)]
+    for arm, names in arms.items():
+        cells = []
+        for metric in METRICS:
+            values = [results[name][metric] for name in names if metric in results[name]]
+            cells.append(f"{np.mean(values):.3f} ± {np.std(values, ddof=1) if len(values) > 1 else 0:.3f}" if values else "")
+        lines.append(f"| {arm} | {len(names)} | " + " | ".join(cells) + " |")
+    comparisons = [("pair_on", "pair_off", ("gene_response", "iou")), ("pair_on", "rehearsal_off", ("iou", "base iou")),
+                   ("PILOT_pair_on", "PILOT_pair_off", ("gene_response", "iou"))]
+    lines.append("\nPaired benchmark-case differences (left − right), bootstrap 95% CI across cases and seeds:\n")
+    for left, right, fields in comparisons:
+        seeds = sorted({name.rsplit("_s", 1)[1] for name in arms.get(left, [])} & {name.rsplit("_s", 1)[1] for name in arms.get(right, [])})
+        if not seeds:
+            continue
+        for field in fields:
+            pairs = paired_cases([out.parent / f"ABL_{left}_s{s}" for s in seeds], [out.parent / f"ABL_{right}_s{s}" for s in seeds],
+                                 field.split()[-1], base_only=field.startswith("base"))
+            if not pairs:
+                continue
+            mean, low, high = paired_bootstrap_interval(*zip(*pairs))
+            lines.append(f"- {left} − {right}, {field}: {mean:+.3f} [{low:+.3f}, {high:+.3f}] over {len(pairs)} cases, seeds {', '.join(seeds)}")
+    (out / "summary.md").write_text("\n".join(lines) + "\n")
+    (out / "results.json").write_text(json.dumps(results, indent=2))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--pilot", action="store_true")
+    pilot = parser.parse_args().pilot
+    out = ROOT / "runs" / ("ABLATIONS_PILOT" if pilot else "ABLATIONS")
+    (out / "configs").mkdir(parents=True, exist_ok=True)
+    results = {}
+    for name, config in plan(pilot):
+        run = ROOT / "runs" / f"ABL_{name}"
+        train(run, config, out / "configs")
+        results[name] = measure(run)
+        if name.startswith("live_"):
+            results[name].update({key: value for key, value in edit_eval(run).items() if key != "rows"})
+            source = ROOT / "runs" / f"ABL_pair_on_s{name.rsplit('_s', 1)[1]}"
+            results[f"pair_on_s{name.rsplit('_s', 1)[1]}"].update(
+                {key: value for key, value in edit_eval(source).items() if key != "rows"})
+        summarize(out, results)
+        print(f"ABLATION done {name}: {json.dumps(results[name])}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
