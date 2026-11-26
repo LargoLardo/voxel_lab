@@ -1,7 +1,5 @@
 run_name: tree_environment
-dimensions: 3
 model_kind: tree_family
-conditional: true
 environment_conditioning: true
 resume: runs/tree_regeneration/checkpoints/best.pt
 seed: 42

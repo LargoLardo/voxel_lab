@@ -4,6 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .rendering_3d import save_gif
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -11,11 +13,7 @@ def main() -> None:
     args = parser.parse_args()
     run = Path(args.run_dir)
     frames = np.load(run / "rollouts" / "states.npz")["states"]
-    if frames.ndim == 5:
-        from .rendering_2d import save_gif
-    elif frames.ndim == 6:
-        from .rendering_3d import save_gif
-    else:
+    if frames.ndim != 6:
         raise ValueError("saved states have an unsupported shape")
     save_gif(frames, run / "visualizations" / "growth.gif")
     print(run / "visualizations" / "growth.gif")

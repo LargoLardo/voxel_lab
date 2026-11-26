@@ -27,7 +27,7 @@ def test_each_specialist_trains_variation_and_live_gene_edits(tmp_path, family):
         'run_name': 'specialist', 'model_kind': 'tree_specialist', 'conditional': False,
         'environment_conditioning': False, 'materials': 4, 'hidden_channels': 1,
         'hidden_layers': [4, 4], 'fire_rate': 1., 'tree_genome': {'family': family},
-    }, dimensions=3)
+    })
     source_checkpoint = source / 'checkpoints/latest.pt'
     for mode in ('variation', 'gene_transition'):
         run = train({
@@ -35,7 +35,7 @@ def test_each_specialist_trains_variation_and_live_gene_edits(tmp_path, family):
             # Shared preset defaults must yield to the selected checkpoint.
             'hidden_channels': 8, 'hidden_layers': [64], 'environment_conditioning': True,
             'family_curriculum': mode, 'initialize_from_checkpoint': str(source_checkpoint),
-        }, dimensions=3, conditional=True)
+        })
         payload = torch.load(run / 'checkpoints/latest.pt', map_location='cpu', weights_only=False)
         assert payload['config']['tree_genome']['family'] == family
         assert payload['config']['hidden_layers'] == [4, 4]
@@ -73,12 +73,12 @@ def test_each_specialist_trains_variation_and_live_gene_edits(tmp_path, family):
             **base, 'run_name': 'handoff', 'model_kind': 'tree_family',
             'family_curriculum': 'gene_transition',
             'initialize_from_checkpoint': str(tmp_path / 'variation/checkpoints/latest.pt'),
-        }, dimensions=3, conditional=True)
+        })
         resumed = train({
             **base, 'run_name': 'resumed', 'model_kind': 'tree_family',
             'family_curriculum': 'gene_transition', 'iterations': 1,
             'resume': str(handoff / 'checkpoints/latest.pt'),
-        }, dimensions=3, conditional=True)
+        })
         assert torch.load(resumed / 'checkpoints/latest.pt', weights_only=False)['step'] == 3
 
 
@@ -109,9 +109,9 @@ def test_gene_training_rejects_wrong_families_and_family_curricula(tmp_path):
     })
     with pytest.raises(ValueError, match='specializes in conifer'):
         train({'model_kind': 'tree_family', 'family_curriculum': 'variation', 'initialize_from_checkpoint': str(path),
-               'tree_genome': {'family': 'weeping'}}, dimensions=3, conditional=True)
+               'tree_genome': {'family': 'weeping'}})
     for mode in ('full', 'basics', 'transition'):
         with pytest.raises(ValueError, match='variation or gene_transition'):
-            train({'model_kind': 'tree_gene', 'family_curriculum': mode}, dimensions=3, conditional=True)
+            train({'model_kind': 'tree_gene', 'family_curriculum': mode})
     with pytest.raises(ValueError, match='selected families'):
         sample_counterfactual_family_data(1, 12, 0, families=['conifer'], condition_ids=[0])

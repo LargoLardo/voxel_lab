@@ -29,14 +29,14 @@ On an Apple Silicon Mac, `device: auto` selects the Apple GPU through PyTorch's
 [Metal (MPS) backend](https://docs.pytorch.org/docs/stable/notes/mps.html).
 The dashboard also offers **Apple GPU (Metal)** explicitly. Use a current native
 ARM64 Python/PyTorch installation; the Metal training, checkpoint resume,
-validation, and ecology paths are tested with PyTorch 2.14 on macOS 26.6.
+and validation paths are tested with PyTorch 2.14 on macOS 26.6.
 `device: cpu` works when Metal is unavailable. Smoke presets intentionally select
 CPU; choose Auto or Apple GPU in the dashboard to exercise Metal.
 
 The first full training stage can also be launched directly:
 
 ```sh
-.venv/bin/python -m morphovoxel.train_3d --config configs/tree_specialist.yaml
+.venv/bin/python -m morphovoxel.train --config configs/tree_specialist.yaml
 ```
 
 For the remaining commands below, use `.venv/bin/python` and forward slashes in
@@ -69,10 +69,10 @@ CLI runs also protect existing results: choose a new `run_name` for a new experi
 Start with the specialist. This is the first useful training command:
 
 ```powershell
-.venv\Scripts\python -m morphovoxel.train_3d --config configs\tree_specialist.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\tree_specialist.yaml
 ```
 
-To run all five stages from scratch instead, use:
+To run all four stages from scratch instead, use:
 
 ```powershell
 .venv\Scripts\python scripts\run_full_experiment.py --config configs\full_experiment.yaml
@@ -84,21 +84,19 @@ The command runs these stages in order and stops on the first failure:
 2. `tree_family.yaml` initializes from a specialist or family checkpoint, learns the four basic families, then introduces gene and style variation in one fixed environment. Either part can also run separately.
 3. `tree_regeneration.yaml` resumes the exact family architecture and trains on damaged mature pool states.
 4. `tree_environment.yaml` resumes the regeneration checkpoint and trains across randomized local conditions.
-5. `tree_ecology.yaml` loads the environment-trained family and places two semantic tree genomes in one resource field.
 
 The individual commands are:
 
 ```powershell
-.venv\Scripts\python -m morphovoxel.train_3d --config configs\tree_specialist.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\tree_family.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\tree_regeneration.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\tree_environment.yaml
-.venv\Scripts\python -m morphovoxel.run_ecology --config configs\tree_ecology.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\tree_specialist.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\tree_family.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\tree_regeneration.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\tree_environment.yaml
 ```
 
 Do not skip a prerequisite unless you replace its checkpoint path with a compatible checkpoint. Loading mismatched model shapes is rejected rather than silently reinterpreted.
 
-In the dashboard's **02 Tree Family** page, choose **Basic families + variation**, **Learn the basic families only**, **Learn variation only**, **Learn live family transitions**, or **Learn live gene transitions**, then choose **Start from checkpoint**. All choices accept compatible specialist and Phase 2 checkpoints. Prefer a checkpoint that already grows all four families for family transitions, and one trained on variation for gene transitions. For example: specialist → basic families → variation → family transitions → gene transitions → regeneration. Use a new run name for each handoff.
+In the dashboard's **02 Tree Family** page, choose **Basic families + variation**, **Learn the basic families only**, **Learn variation only**, **Learn live family transitions**, or **Learn live gene transitions**, then choose **Start from checkpoint**. All choices accept compatible specialist and tree-family checkpoints. Prefer a checkpoint that already grows all four families for family transitions, and one trained on variation for gene transitions. For example: specialist → basic families → variation → family transitions → gene transitions → regeneration. Use a new run name for each handoff.
 
 The same options work in YAML:
 
@@ -116,19 +114,19 @@ Variation-only uses the entire budget for variation; full uses its remaining bud
 
 For a plateaued variation checkpoint, select **Tree variation fine-tune** (`configs/tree_family_finetune.yaml`) in the dashboard and choose a checkpoint under **Start from checkpoint** using shape overlap, gene response, and state bounds. This defaults to 1,000 updates at learning rate `0.0001`, with validation every 250 updates. It starts with the full gene range and uses isolated genes for 75% of nonneutral pairs, retaining combinations and intermediate values. Architecture, specialist/family scope, and the original base reference follow the checkpoint; base rehearsal remains enabled. `retain_initialized_base: true` additionally protects the input checkpoint's base-shape gains: each neutral group's IoU/material baseline takes the better of the original base and initialization, and drift takes the lower value. These thresholds persist across true resumes, without resetting the allowed drop. Existing configurations retain their original guard unless they enable this option; changing it on a guarded resume requires a new handoff. It uses `initialize_from_checkpoint` for a fresh optimizer: `resume` restores the saved optimizer learning rate even if the YAML specifies a different one. Improved convergence must be measured in a new run.
 
-For a focused repair, choose **Gene practice focus → Height, then branch length** in the Phase 2 dashboard, or set `gene_focus_weights: {height: 4, branch_length: 2}`. This allocates four paired examples to height, two to branch length, and one to every other shape gene per family. Focused pairs use isolated range endpoints around the original base genes (subject to the existing target-mask validity fallback). The pool grows to fit complete coverage cycles; batch size and architecture stay the same. Integer weights from 1 through 16 are supported for any shape gene in variation or live gene-transition curricula. Changing weights on a true resume requires a new initialization handoff. All original-base rehearsal and checkpoint retention checks remain enabled. Main-pool `neutral_fraction: 0` is allowed because these curricula already have independent base rehearsal; use it for a focused repair so other genes keep real variation examples too. With live gene transitions, main-pool neutral-to-neutral pairs are always disabled, and base↔edit pairs are mixed in separately. Evaluate fresh extreme-gene growth through 1,024 steps before returning to live-transition training; a lower short-window loss does not establish stable growth.
+For a focused repair, choose **Gene practice focus → Height, then branch length** on the dashboard's **02 Tree Family** page, or set `gene_focus_weights: {height: 4, branch_length: 2}`. This allocates four paired examples to height, two to branch length, and one to every other shape gene per family. Focused pairs use isolated range endpoints around the original base genes (subject to the existing target-mask validity fallback). The pool grows to fit complete coverage cycles; batch size and architecture stay the same. Integer weights from 1 through 16 are supported for any shape gene in variation or live gene-transition curricula. Changing weights on a true resume requires a new initialization handoff. All original-base rehearsal and checkpoint retention checks remain enabled. Main-pool `neutral_fraction: 0` is allowed because these curricula already have independent base rehearsal; use it for a focused repair so other genes keep real variation examples too. With live gene transitions, main-pool neutral-to-neutral pairs are always disabled, and base↔edit pairs are mixed in separately. Evaluate fresh extreme-gene growth through 1,024 steps before returning to live-transition training; a lower short-window loss does not establish stable growth.
 
 For a separate stability experiment, add `occupancy_range_peak: 0.1` inside `loss_weights`. This penalizes the worst squared occupancy-range violation per organism, averaged across the batch, in addition to the existing mean penalty. Sparse violations retain a gradient regardless of world volume. The term is disabled by default, so the focused gene experiment keeps its loss unchanged. Compare checkpoints on the same validation panel and confirm the selected model with a longer 512-step rollout; lower training loss alone does not establish better gene response or stability.
 
 Stratified pair sampling advances each branch/leaf group correctly when a batch wraps between groups, including batches smaller than the number of groups. Routine pool refreshes select pairs with the most training visits since replacement, independently of biological age, so every healthy family/gene condition receives updated curriculum examples even when transition sources share the same age. Visit counters survive checkpoint resumes; older pools initialize them automatically. Dead pairs are still reseeded immediately. Accepted targets are reused when assembling a batch; identical neutral pairs generate their target once.
 
-Counterfactual targets must satisfy the configured minimum positive branch/leaf voxel counts. If 32 attempts at the gene-range endpoints are rejected, the sampler tries interior values within the same range, preserving the pair's family, style, environment and single controlled gene. The minimums are never lowered; impossible settings still fail after 128 attempts. Phase 2 checks all fixed neutral family/style targets before training, so a small grid or incompatible style/minimum combination produces an immediate configuration error instead of a later transition failure.
+Counterfactual targets must satisfy the configured minimum positive branch/leaf voxel counts. If 32 attempts at the gene-range endpoints are rejected, the sampler tries interior values within the same range, preserving the pair's family, style, environment and single controlled gene. The minimums are never lowered; impossible settings still fail after 128 attempts. Family training checks all fixed neutral family/style targets before training, so a small grid or incompatible style/minimum combination produces an immediate configuration error instead of a later transition failure.
 
 `family_curriculum: transition` teaches live remodeling between families. About 50% of batches grow source organisms for at least `transition_source_steps: 128` total steps, then change only their family input, retaining every occupancy, material and hidden-state channel. The destination is sampled from the other three families. The usual `rollout_steps` train the switch and `persistence_steps` train retention of the new shape. Source preparation runs without gradients; the trainable rollout starts at the switch. Source states are reused in the pool without overwriting their identity with switched states. The remaining batches split evenly between neutral-base rehearsal and rehearsal of previously learned variation. Separate state pools keep their gene/style coverage independent of the transition schedule; both fresh seeds and older unchanged-genome trees practice growth and persistence.
 
 This first transition curriculum uses neutral genes, the configured basic style seeds, and a fixed environment. It teaches all 12 directed family changes, not arbitrary simultaneous gene/environment changes or repeated switches within one training rollout. Validation grows each source from a seed, switches it without resetting, then checks destination shape, persistence and damage recovery. A poor source shape also fails validation. With four styles and two fire seeds this is 96 trials, so validation costs more than basics. The CSV records source/destination identity and source IoU. The saved `growth.gif` demonstrates branching → weeping; `rollouts/transition.json` records the switch. In the Tree Genome Lab, load the resulting checkpoint, grow a tree, enable **Live remodel this mature organism**, choose another family and apply it. The existing `full` schedule remains basics → variation; run transitions as a separate checkpoint handoff.
 
-`family_curriculum: gene_transition` teaches live edits to the eight Phase 2 shape genes, such as height and canopy spread. Fixed-genome variation teaches how to grow a tall tree; this curriculum also teaches an already-grown short tree to become tall, and the reverse. It uses the variation schedule: narrow gene ranges first, then wider ranges, varied background genes and more styles. Each nonneutral pair differs in just one gene; its two values mix interior samples with range endpoints, so small and large edits both remain in training. Family, style and environment stay fixed within an edit. Light tropism remains part of environment training.
+`family_curriculum: gene_transition` teaches live edits to the eight shape genes, such as height and canopy spread. Fixed-genome variation teaches how to grow a tall tree; this curriculum also teaches an already-grown short tree to become tall, and the reverse. It uses the variation schedule: narrow gene ranges first, then wider ranges, varied background genes and more styles. Each nonneutral pair differs in just one gene; its two values mix interior samples with range endpoints, so small and large edits both remain in training. Family, style and environment stay fixed within an edit. Light tropism remains part of environment training.
 
 Gene-transition batches split into 25% live edits, 25% continued growth under the current genes, 25% original-base rehearsal, and 25% previously learned variation. Main-pool pairs always contain a gene change; neutral-to-neutral pairs from older checkpoints are refreshed when sampled. `base_transition_fraction: 0.5` makes half of new pairs connect the original base genes to a changed value, so swapping back explicitly rehearses return to base. The other half practices changes between varied values. Separate base batches and holds remain enabled. Small gene changes can still rasterize to identical targets on a coarse grid. Edits swap paired gene inputs and targets while preserving every state channel; the final states are placed into their matching destination slots. Revisited states can therefore keep growing, receive another edit, or reverse an earlier edit. Source preparation grows only young entries to `transition_source_steps` without gradients. `transition_fresh_fraction: 0.0625` replaces fewer gene-transition pairs than ordinary growth's `fresh_fraction: 0.25`, allowing longer lived edited states without longer backward graphs. Independent base/variation pools keep their coverage and regular seed practice. A direct specialist input rehearses its exact original genes and style. Initialize from a variation checkpoint with matching state channels and hidden layers; `resume` also upgrades old source pools to this continued-edit behavior.
 
@@ -149,11 +147,10 @@ The gene-transition `growth.gif` demonstrates a short → tall branching tree an
 These CPU presets are independent, intentionally tiny pipeline checks. They do not produce useful organisms or stable checkpoints.
 
 ```powershell
-.venv\Scripts\python -m morphovoxel.train_3d --config configs\smoke_tree_specialist.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\smoke_tree_family.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\smoke_tree_regeneration.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\smoke_tree_environment.yaml
-.venv\Scripts\python -m morphovoxel.run_ecology --config configs\smoke_tree_ecology.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_specialist.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_family.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_regeneration.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_environment.yaml
 ```
 
 ## Three separate inputs
@@ -168,13 +165,11 @@ The update rule is conceptually:
 next_state = NCA(perception(cell_state), organism_genome, local_environment)
 ```
 
-Legacy one-hot genomes remain loadable, but they are categorical selectors. A midpoint between two one-hot labels was not trained as interpretable DNA. Continuous tree genes are different: random samples, within-family interpolations, and bounded mutations are paired with deterministic procedural targets during training.
+Continuous tree genes are paired with deterministic procedural targets during training: random samples, within-family interpolations, and bounded mutations each have a matching target.
 
-## Specialists, families, and ecology
+## Specialists and families
 
 Use a specialist while inventing or stabilizing one organism: it dedicates all model capacity to one target and isolates failures. Use a shared family model when compact inference, named variations, interpolation, or mutation matter. The supported workflow starts with a specialist and expands its compatible weights into the family model.
-
-Ecology can route either one shared checkpoint with different genomes or separate specialist checkpoints by organism. Sharing a world only creates mechanical competition for occupancy and resources. It does not create learned tropism, cooperation, or competition unless the participating model was trained with the corresponding neighbor and resource context; `tree_environment.yaml` is the relevant shared-family stage.
 
 ## Single-tree specialists and gene training
 
@@ -209,9 +204,9 @@ Loss components and curriculum settings are saved to `logs.csv` and `metrics/per
 
 `best.pt` is updated when the configured deterministic validation panel matches or improves its worst-case score, so an early zero-score tie cannot freeze the pipeline at its first validation window. A checkpoint is not stable merely because it is named `best.pt`; inspect its validation report and require `accepted: true`. Full tree presets validate for at least 256 steps and include recovery trials. Archive admission is stricter: the default minimum is 512 growth/persistence steps plus 128 recovery steps across fixed stochastic and environmental cases.
 
-Variation validation covers every family with boundary, corner, random, interpolation, and mutation cases. The random/mutation counts and interpolation steps apply **per family**; zero disables that category. Phase 2 also checks each of its eight shape genes at −0.75/+0.75, growing two independent seedlings with identical style, environment and fire randomness. `gene_response_accuracy` requires both outputs to match their respective targets at voxels whose occupancy or material changes. Ignoring a control scores zero even with high whole-tree IoU; identical rasterized targets have zero `gene_response_edited_voxels` and no accuracy score. Each measurable response must reach 50% for validation acceptance. Eligible variation checkpoints break strict-score ties using the lower of mean shape IoU and mean gene response. The JSON and `metrics/persistence_validation.csv` include each gene's result and comparison genome.
+Variation validation covers every family with boundary, corner, random, interpolation, and mutation cases. The random/mutation counts and interpolation steps apply **per family**; zero disables that category. Family validation also checks each of its eight shape genes at −0.75/+0.75, growing two independent seedlings with identical style, environment and fire randomness. `gene_response_accuracy` requires both outputs to match their respective targets at voxels whose occupancy or material changes. Ignoring a control scores zero even with high whole-tree IoU; identical rasterized targets have zero `gene_response_edited_voxels` and no accuracy score. Each measurable response must reach 50% for validation acceptance. Eligible variation checkpoints break strict-score ties using the lower of mean shape IoU and mean gene response. The JSON and `metrics/persistence_validation.csv` include each gene's result and comparison genome.
 
-These checks add eight paired cases per trained family: the default Phase 2 variation panel has 136 trials (34 for a single specialist), versus 104 previously. Each extra case adds one comparison growth rollout; damage/recovery is only run on the main output. Styles and fire seeds are distributed over these cases instead of multiplying their count. Training iterations and basic-family/live-transition panels are unchanged. Resuming validation protocol 1 rebuilds the baseline and preserves an already retention-checked old best as `best_before_validation_*.pt`; old scores cannot compete with the expanded panel.
+These checks add eight paired cases per trained family: the default family variation panel has 136 trials (34 for a single specialist), versus 104 previously. Each extra case adds one comparison growth rollout; damage/recovery is only run on the main output. Styles and fire seeds are distributed over these cases instead of multiplying their count. Training iterations and basic-family/live-transition panels are unchanged. Resuming validation protocol 1 rebuilds the baseline and preserves an already retention-checked old best as `best_before_validation_*.pt`; old scores cannot compete with the expanded panel.
 
 Procedural tree targets use target version 5 and tree genomes use schema version 2. Wind response depends on the actual wind vector supplied to the model, so identical inputs require identical targets. Versions 3 and 4 remain weight-compatible, with target and validation migration as described above. Target versions before 3 and older genome schemas remain incompatible.
 
@@ -231,7 +226,7 @@ Set **Hidden layers (neurons each)** in the dashboard to `32, 32`, or add this t
 hidden_layers: [32, 32]
 ```
 
-Each number specifies one hidden layer, with ReLU between layers; unequal widths such as `[64, 32]` also work. The list overrides `model_width`; omitting it retains the original single-layer model. `hidden_channels` remains the number of memory channels stored in each voxel. Genome modulation acts on the last shared hidden layer before the family output head. Checkpoints preserve the layer list, and training, the checkpoint viewer, evaluation, and ecology use it. Resuming or transferring specialist/family weights requires matching hidden layers: train a specialist with the new layout before handing it to Phase 2, or start a fresh model without a checkpoint. Existing single-layer checkpoints remain supported.
+Each number specifies one hidden layer, with ReLU between layers; unequal widths such as `[64, 32]` also work. The list overrides `model_width`; omitting it retains the original single-layer model. `hidden_channels` remains the number of memory channels stored in each voxel. Genome modulation acts on the last shared hidden layer before the family output head. Checkpoints preserve the layer list, and training, the checkpoint viewer, evaluation, and ecology use it. Resuming or transferring specialist/family weights requires matching hidden layers: train a specialist with the new layout before handing it to family training, or start a fresh model without a checkpoint. Existing single-layer checkpoints remain supported.
 
 A focused probe of the redesigned family model on the target RTX 4050 (5.997 GiB usable, PyTorch 2.13.0+cu126) completed batch 8 at 48 growth + 32 persistence steps, all structural/counterfactual losses, backward, clipping, and Adam in 1.059 seconds. It peaked at 3088.5 MiB allocated / 3276.0 MiB reserved. Regeneration and environment presets cap their retained differentiable horizon at 96 steps, avoiding allocator-fragile 64 + 96 step graphs; their 512-step validation still runs under no-gradient inference. Close other GPU-heavy applications before full training; these probes do not predict convergence time or morphology quality.
 
@@ -243,24 +238,17 @@ Install a CUDA-enabled PyTorch wheel using the current command from the [officia
 .venv\Scripts\python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
 ```
 
-## Legacy presets
-
-The older `phase1_2d.yaml` through `phase5_ecology.yaml`, conditional one-hot experiments, regeneration sweeps, and `ecology_experiments.yaml` are retained for checkpoint compatibility and comparison. They are legacy workflows and are not prerequisites for the tree pipeline. Their smoke variants remain available at the end of the dashboard preset list.
-
-Useful legacy and analysis commands include:
+## Re-rendering a run
 
 ```powershell
 .venv\Scripts\python -m morphovoxel.visualize --run-dir runs\<run_name>
-.venv\Scripts\python scripts\run_ecology_experiment.py --config configs\ecology_experiments.yaml
-.venv\Scripts\python scripts\summarize_results.py --runs-root runs
-.venv\Scripts\python scripts\generate_report.py --run-dir runs\<run_name>
 ```
 
 ## Outputs and further reading
 
 Each `runs/<name>` directory stores its exact YAML snapshot, versioned checkpoint metadata, CSV metrics, checkpoints, rollout arrays, targets, and visualizations. Training live preview atomically replaces one image after every tenth completed iteration; it does not save every cellular step. Existing runs are never needed to launch the dashboard and should not be deleted merely to start a new run.
 
-See [docs/architecture.md](docs/architecture.md) for the model boundary, curriculum, validation, archive, ecology routing, and compatibility rules. The old planned-study framing remains in [reports/experiment_report.md](reports/experiment_report.md) as a clearly labeled legacy document.
+See [docs/architecture.md](docs/architecture.md) for the model boundary, curriculum, validation, archive, and compatibility rules.
 
 Design references:
 

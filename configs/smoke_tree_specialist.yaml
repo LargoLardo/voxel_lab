@@ -1,7 +1,5 @@
 run_name: smoke_tree_specialist
-dimensions: 3
 model_kind: tree_specialist
-conditional: false
 seed: 7
 device: cpu
 world_size: 16

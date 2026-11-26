@@ -42,12 +42,7 @@ def _model_kind(model: torch.nn.Module, config: Mapping[str, Any]) -> str:
     configured = config.get("model_kind")
     if configured:
         return str(configured)
-    genome_size = int(getattr(model, "genome_size", 0))
-    if genome_size == TreeGenome.model_size():
-        return "tree_family"
-    if genome_size:
-        return "legacy_conditional"
-    return "specialist"
+    return "tree_family" if int(getattr(model, "genome_size", 0)) else "tree_specialist"
 
 
 def _validation_panel(config: Mapping[str, Any], validation: Mapping[str, Any]) -> Any:
@@ -160,12 +155,13 @@ def _validate_metadata_for_model(metadata: Mapping[str, Any], model: torch.nn.Mo
             raise CheckpointCompatibilityError(
                 f"tree-family checkpoint requires genome_size={TreeGenome.model_size()}, model has {genome_size}"
             )
-    elif kind in {"specialist", "tree_specialist"} and genome_size:
-        raise CheckpointCompatibilityError(
-            f"{kind} checkpoint cannot load into a genome-conditioned model (genome_size={genome_size})"
-        )
-    elif kind == "legacy_conditional" and not genome_size:
-        raise CheckpointCompatibilityError("legacy conditional checkpoint requires a genome-conditioned model")
+    elif kind == "tree_specialist":
+        if genome_size:
+            raise CheckpointCompatibilityError(
+                f"{kind} checkpoint cannot load into a genome-conditioned model (genome_size={genome_size})"
+            )
+    else:
+        raise CheckpointCompatibilityError(f"unsupported checkpoint model kind {kind!r}")
     if environment_version is not None and environment_version != ENVIRONMENT_SCHEMA_VERSION:
         raise CheckpointCompatibilityError(
             f"unsupported environment schema version {environment_version}; this build supports {ENVIRONMENT_SCHEMA_VERSION}"

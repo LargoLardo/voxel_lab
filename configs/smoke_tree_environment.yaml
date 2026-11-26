@@ -1,7 +1,5 @@
 run_name: smoke_tree_environment
-dimensions: 3
 model_kind: tree_family
-conditional: true
 environment_conditioning: true
 seed: 7
 device: cpu

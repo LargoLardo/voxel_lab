@@ -5,7 +5,6 @@ from morphovoxel.checkpointing import CheckpointCompatibilityError, initialize_t
 from morphovoxel.config import load_config, resolve_hidden_layers
 from morphovoxel.genomes import TREE_FAMILIES, TreeGenome, tree_genome_tensor
 from morphovoxel.lab import LabSession
-from morphovoxel.model_2d import NeuralCA2D
 from morphovoxel.model_3d import NeuralCA3D, TreeFamilyNCA3D
 from morphovoxel.rollout import rollout
 from morphovoxel.training.trainer import train
@@ -16,13 +15,13 @@ DEVICES = ["cpu", pytest.param("mps", marks=pytest.mark.skipif(
 ))]
 
 
-@pytest.mark.parametrize("model_type,dimensions", [(NeuralCA2D, 2), (NeuralCA3D, 3), (TreeFamilyNCA3D, 3)])
+@pytest.mark.parametrize("model_type", [NeuralCA3D, TreeFamilyNCA3D])
 @pytest.mark.parametrize("device", DEVICES)
-def test_multiple_hidden_layers_train_and_keep_the_legacy_single_layer(model_type, dimensions, device):
+def test_multiple_hidden_layers_train_and_keep_the_legacy_single_layer(model_type, device):
     genome_size = 15 if model_type is TreeFamilyNCA3D else 0
     model = model_type(5, hidden_layers=[7, 5, 3], genome_size=genome_size, fire_rate=1).to(device)
     genome = tree_genome_tensor([TreeGenome(family=f) for f in TREE_FAMILIES], device=device) if genome_size else None
-    state = torch.rand(4, 5, *([5] * dimensions), device=device, requires_grad=True)
+    state = torch.rand(4, 5, 5, 5, 5, device=device, requires_grad=True)
     final, _ = rollout(model, state, 3, genome)
     assert final.shape == state.shape
     final.square().mean().backward()
@@ -75,13 +74,13 @@ def test_deep_training_checkpoint_handoff_resume_and_lab(tmp_path, device, monke
         "iterations": 1, "rollout_steps": 1, "persistence_steps": 1,
         "validation_steps": 0,
     }
-    specialist = train({**config, "model_kind": "tree_specialist", "run_name": "specialist"}, dimensions=3)
+    specialist = train({**config, "model_kind": "tree_specialist", "run_name": "specialist"})
     family_config = {
-        **config, "model_kind": "tree_family", "family_curriculum": "basics", "conditional": True,
+        **config, "model_kind": "tree_family", "family_curriculum": "basics",
     }
     family = train({
         **family_config, "run_name": "family", "initialize_from_checkpoint": str(specialist / "checkpoints/latest.pt"),
-    }, dimensions=3, conditional=True)
+    })
     sample_family = trainer.sample_counterfactual_family_data
     sampled_counts = []
 
@@ -92,7 +91,7 @@ def test_deep_training_checkpoint_handoff_resume_and_lab(tmp_path, device, monke
     monkeypatch.setattr(trainer, "sample_counterfactual_family_data", sample)
     resumed = train({
         **family_config, "run_name": "resumed", "resume": str(family / "checkpoints/latest.pt"),
-    }, dimensions=3, conditional=True)
+    })
     assert all(count < 32 for count in sampled_counts)  # No discarded replacement of the saved 64-entry pool.
     payload = torch.load(resumed / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
     assert payload["step"] == 2
@@ -107,7 +106,7 @@ def test_deep_training_checkpoint_handoff_resume_and_lab(tmp_path, device, monke
             run = train({
                 **family_config, "run_name": f"pool_{pool_size}", "pool_size": pool_size,
                 "resume": str(family / "checkpoints/latest.pt"), "reset_pool_on_resume": reset,
-            }, dimensions=3, conditional=True)
+            })
             assert sampled_counts[0] == pool_size // 2
             saved = torch.load(run / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
             assert len(saved["pool"]["states"]) == pool_size

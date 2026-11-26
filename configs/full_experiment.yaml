@@ -1,6 +1,5 @@
 commands:
-  - [morphovoxel.train_3d, configs/tree_specialist.yaml]
-  - [morphovoxel.train_conditional, configs/tree_family.yaml]
-  - [morphovoxel.train_conditional, configs/tree_regeneration.yaml]
-  - [morphovoxel.train_conditional, configs/tree_environment.yaml]
-  - [morphovoxel.run_ecology, configs/tree_ecology.yaml]
+  - [morphovoxel.train, configs/tree_specialist.yaml]
+  - [morphovoxel.train, configs/tree_family.yaml]
+  - [morphovoxel.train, configs/tree_regeneration.yaml]
+  - [morphovoxel.train, configs/tree_environment.yaml]

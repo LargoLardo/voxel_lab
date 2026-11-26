@@ -6,8 +6,6 @@ import pandas as pd
 import pytest
 import torch
 
-from morphovoxel.genomes import MORPHOLOGIES
-from morphovoxel.state import StateLayout
 from morphovoxel.training.trainer import (
     _keep_viable_damage,
     _guard_tree_family_cuda_memory,
@@ -15,7 +13,6 @@ from morphovoxel.training.trainer import (
     _restore_rng_state,
     _step_range,
     _training_horizons,
-    _validate_persistence,
     train,
 )
 
@@ -39,12 +36,11 @@ def test_tree_best_uses_shape_quality_on_zero_score_ties_and_resume(tmp_path, mo
                   validation_recovery_steps=1, validation_fire_seeds=[1], family_style_seeds=[0])
     if mode:
         config["family_curriculum"] = mode
-    run = train(config, dimensions=3, conditional=kind == "tree_family")
+    run = train(config)
     best = run / "checkpoints/best.pt"
     assert torch.load(best, weights_only=False)["step"] == 1
     for expected in (1, 4):
-        train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1},
-              dimensions=3, conditional=kind == "tree_family")
+        train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1})
         assert torch.load(best, weights_only=False)["step"] == expected
 
 
@@ -52,10 +48,10 @@ def test_tree_best_uses_shape_quality_on_zero_score_ties_and_resume(tmp_path, mo
 def test_reusing_run_directory_cannot_overwrite_configuration_or_weights(tmp_path, external_resume):
     from shutil import copyfile
 
-    config = dict(run_name="protected", runs_root=str(tmp_path), device="cpu", world_size=12,
-                  batch_size=1, materials=3, hidden_channels=1, model_width=4,
+    config = dict(run_name="protected", runs_root=str(tmp_path), model_kind="tree_specialist", device="cpu",
+                  world_size=12, batch_size=1, materials=4, hidden_channels=1, model_width=4,
                   iterations=1, rollout_steps=1, validation_steps=0)
-    run = train(config, dimensions=2)
+    run = train(config)
     paths = [run / "config.yaml", run / "checkpoints/latest.pt"]
     before = [path.read_bytes() for path in paths]
     if external_resume:
@@ -65,7 +61,7 @@ def test_reusing_run_directory_cannot_overwrite_configuration_or_weights(tmp_pat
     else:
         config["model_width"] = 6
     with pytest.raises(FileExistsError, match="Choose a new run_name"):
-        train(config, dimensions=2)
+        train(config)
     assert [path.read_bytes() for path in paths] == before
 
 
@@ -93,7 +89,7 @@ def test_tree_family_cuda_guard_rejects_the_32_cubed_batch_eight_workload(monkey
     )
     with pytest.raises(ValueError, match="world_size: 32 use batch_size: 2"):
         _guard_tree_family_cuda_memory(
-            device=torch.device("cuda"), dimensions=3, world_size=32, batch_size=8,
+            device=torch.device("cuda"), world_size=32, batch_size=8,
             rollout_maximum=48, persistence_maximum=32, differentiable_step_limit=None,
         )
 
@@ -179,73 +175,34 @@ def test_lethal_damage_is_rejected_for_both_members_of_a_counterfactual_pair():
         _keep_viable_damage(original[:1], damaged[:1], paired=True)
 
 
-class _IdentityCA(torch.nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.calls = 0
+def _scored_validation(scores):
+    """Replace tree validation with fixed scores; quality ties the score."""
+    from morphovoxel.validation import ValidationReport, ValidationTrial
 
-    def forward(self, state, genome=None):
-        self.calls += 1
-        return state
-
-
-def test_validation_rolls_every_genome_to_requested_horizon():
-    model = _IdentityCA()
-    worst, scores = _validate_persistence(
-        model,
-        dimensions=3,
-        conditional=True,
-        size=10,
-        layout=StateLayout(materials=4, hidden=2),
-        device=torch.device("cpu"),
-        target_seed=7,
-        validation_seed=8,
-        total_steps=8,
-        start_step=4,
-        interval=2,
-    )
-
-    assert model.calls == 8
-    assert set(scores) == set(MORPHOLOGIES)
-    assert worst == min(scores.values())
+    def validate(model, panel, **kwargs):
+        score = next(scores)
+        return ValidationReport(tuple(ValidationTrial(
+            case, 1, 1, True, True, score, (), {"target_iou": score}, {},
+        ) for case in panel))
+    return validate
 
 
-def test_conditional_training_updates_best_checkpoint_on_tied_scores(tmp_path, monkeypatch):
-    score = .75
-    monkeypatch.setattr(
-        "morphovoxel.training.trainer._validate_persistence",
-        lambda *args, **kwargs: (score, {name: score for name in MORPHOLOGIES}),
-    )
-    run = train(
-        {
-            "run_name": "persistence",
-            "runs_root": str(tmp_path),
-            "device": "cpu",
-            "seed": 3,
-            "world_size": 10,
-            "batch_size": 4,
-            "materials": 4,
-            "hidden_channels": 2,
-            "model_width": 4,
-            "fire_rate": 1.0,
-            "iterations": 2,
-            "rollout_steps": [1, 1],
-            "persistence_steps": [1, 1],
-            "pool_size": 4,
-            "validation_steps": 4,
-            "validation_start": 2,
-            "validation_interval": 1,
-            "validation_every": 1,
-        },
-        dimensions=3,
-        conditional=True,
-    )
+def test_resume_compares_against_the_incumbent_best_and_resets_on_a_new_horizon(tmp_path, monkeypatch):
+    from morphovoxel.training import trainer
+
+    monkeypatch.setattr(trainer, "validate_panel", _scored_validation(iter((.75, .5, .25, .25))))
+    run = train({
+        "run_name": "persistence", "runs_root": str(tmp_path), "model_kind": "tree_specialist",
+        "device": "cpu", "seed": 3, "world_size": 12, "batch_size": 4, "materials": 4,
+        "hidden_channels": 2, "model_width": 4, "fire_rate": 1.0, "iterations": 2,
+        "rollout_steps": [1, 1], "persistence_steps": [1, 1], "pool_size": 4,
+        "validation_steps": 4, "validation_every": 1, "validation_recovery_steps": 1,
+        "validation_fire_seeds": [1],
+    })
 
     checkpoint = torch.load(run / "checkpoints" / "best.pt", map_location="cpu", weights_only=False)
-    assert checkpoint["step"] == 2
+    assert checkpoint["step"] == 1
     assert checkpoint["validation"]["validation_steps"] == 4
-    assert set(checkpoint["validation"]["per_genome"]) == set(MORPHOLOGIES)
-    assert len(checkpoint["pool"]["states"]) >= len(MORPHOLOGIES)
     assert (run / "metrics" / "persistence_validation.csv").is_file()
 
     # Resuming an older file must compare against the actual incumbent best.
@@ -253,16 +210,15 @@ def test_conditional_training_updates_best_checkpoint_on_tied_scores(tmp_path, m
     checkpoint["validation"]["best_worst_genome_persistence_score"] = .1
     older = run / "checkpoints/older.pt"
     torch.save(checkpoint, older)
-    score = .25
     resumed_config = {**checkpoint["config"], "iterations": 1, "resume": str(older)}
-    train(resumed_config, dimensions=3, conditional=True)
+    train(resumed_config)
     assert (run / "checkpoints/best.pt").read_bytes() == before
     latest = torch.load(run / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
     assert latest["validation"]["best_worst_genome_persistence_score"] == .75
     assert latest["validation"]["worst_genome_persistence_score"] == .25
 
     # Changing the validation horizon starts a new, incomparable ranking.
-    train({**resumed_config, "validation_steps": 5}, dimensions=3, conditional=True)
+    train({**resumed_config, "validation_steps": 5})
     best = torch.load(run / "checkpoints/best.pt", map_location="cpu", weights_only=False)
     assert best["validation"]["validation_steps"] == 5
     assert best["validation"]["best_worst_genome_persistence_score"] == .25
@@ -280,22 +236,22 @@ def test_periodic_recovery_checkpoint_survives_failure_without_validation_improv
             raise RuntimeError("simulated failure after update four")
         return original(*args, **kwargs)
     monkeypatch.setattr(trainer, "morphology_loss", interrupted)
-    scores = iter((.75, .25, .25))
+    scored = _scored_validation(iter((.75, .25, .25)))
     def validate(*args, **kwargs):
         # Loss breakdowns must already be on disk before long validation starts.
         assert (tmp_path / "recover/metrics/per_step.csv").is_file()
-        score = next(scores)
-        return score, {"tree": score}
-    monkeypatch.setattr(trainer, "_validate_persistence", validate)
+        return scored(*args, **kwargs)
+    monkeypatch.setattr(trainer, "validate_panel", validate)
     config = {
-        "run_name": "recover", "runs_root": str(tmp_path), "device": "cpu",
-        "world_size": 10, "batch_size": 4, "materials": 4, "hidden_channels": 1,
+        "run_name": "recover", "runs_root": str(tmp_path), "model_kind": "tree_specialist", "device": "cpu",
+        "world_size": 12, "batch_size": 4, "materials": 4, "hidden_channels": 1,
         "model_width": 4, "fire_rate": 1.0, "iterations": 5,
         "rollout_steps": 1, "pool_size": 4, "validation_steps": validation_steps,
-        "validation_every": 2, "scheduler": {"step_size": 2, "gamma": .9},
+        "validation_every": 2, "validation_recovery_steps": 1, "validation_fire_seeds": [1],
+        "scheduler": {"step_size": 2, "gamma": .9},
     }
     with pytest.raises(RuntimeError, match="simulated failure"):
-        train(config, dimensions=3, conditional=True)
+        train(config)
     checkpoint = tmp_path / "recover/checkpoints/latest.pt"
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
     assert payload["step"] == 4
@@ -315,7 +271,7 @@ def test_periodic_recovery_checkpoint_survives_failure_without_validation_improv
     # An older checkpoint can have newer log rows: discard those on resume.
     pd.concat([logs, logs.tail(1).assign(step=5, loss=999)]).to_csv(run / "logs.csv", index=False)
     monkeypatch.setattr(trainer, "morphology_loss", original)
-    train({**config, "resume": str(checkpoint), "iterations": 1}, dimensions=3, conditional=True)
+    train({**config, "resume": str(checkpoint), "iterations": 1})
     resumed = torch.load(checkpoint, map_location="cpu", weights_only=False)
     assert resumed["step"] == 5 and resumed["scheduler"]["last_epoch"] == 5
     resumed_logs = pd.read_csv(run / "logs.csv")

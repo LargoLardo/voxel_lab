@@ -1,4 +1,4 @@
-"""Inherited organism genomes and legacy label encodings."""
+"""Inherited semantic tree genomes."""
 from __future__ import annotations
 
 import math
@@ -7,9 +7,7 @@ from typing import ClassVar, Iterable, Mapping
 
 import numpy as np
 import torch
-from torch import nn
 
-MORPHOLOGIES = ("branching", "conical", "radial", "mushroom")
 TREE_FAMILIES = ("branching", "conifer", "broad_canopy", "weeping")
 TREE_GENOME_VERSION = 2
 TREE_STYLE_PHASE_SCALE = 0.00000161803398875
@@ -212,24 +210,3 @@ def tree_genome_from_vector(vector: torch.Tensor, style_seed: int) -> TreeGenome
     genes = tuple(float(value) for value in flat[start : start + len(TREE_GENE_SPECS)])
     return TreeGenome(family, genes, int(style_seed))
 
-
-def one_hot_genomes(labels: torch.Tensor, classes: int = len(MORPHOLOGIES)) -> torch.Tensor:
-    if labels.ndim != 1 or bool(((labels < 0) | (labels >= classes)).any()):
-        raise ValueError("genome labels must be a one-dimensional in-range tensor")
-    return torch.nn.functional.one_hot(labels, classes).to(torch.float32)
-
-
-class GenomeEncoder(nn.Module):
-    """Select one-hot genomes or a learned embedding with the same caller API."""
-
-    def __init__(self, classes: int = len(MORPHOLOGIES), embedding_size: int | None = None):
-        super().__init__()
-        self.classes = classes
-        self.embedding = nn.Embedding(classes, embedding_size) if embedding_size else None
-
-    @property
-    def output_size(self) -> int:
-        return self.embedding.embedding_dim if self.embedding else self.classes
-
-    def forward(self, labels: torch.Tensor) -> torch.Tensor:
-        return self.embedding(labels) if self.embedding else one_hot_genomes(labels, self.classes)

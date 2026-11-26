@@ -10,11 +10,8 @@ flowchart LR
     E --> L[Tree Genome Lab]
     L --> V[Long-horizon validator]
     V -->|accepted only| A[Variant Archive]
-    E --> C[Ecology router]
     A --> L
 ```
-
-The older phase presets remain usable, but the tree pipeline is the primary product path.
 
 ## The update boundary
 
@@ -22,7 +19,7 @@ Three values must remain separate:
 
 | Value | Lifetime | Representation | Meaning |
 | --- | --- | --- | --- |
-| Genome | Fixed for one planted organism | Discrete family + 10 bounded genes + fixed style seed | Inherited identity |
+| Genome | Fixed for one planted organism | Discrete family + 9 bounded genes + fixed style seed | Inherited identity |
 | Environment | Changes with place and time | 12 local voxel fields | Conditions sensed before an update |
 | Cell state | Changes every NCA step | Occupancy, material logits, optional energy, hidden channels | Body and developmental memory |
 
@@ -34,7 +31,7 @@ next_state = NCA(perception(cell_state), organism_genome, local_environment)
 
 Local perception uses fixed spatial filters. The family model applies continuous genes through family-specific FiLM modulation and uses a small output head per discrete family; spatial environment values remain fields rather than being hidden inside the genome. The update network proposes a residual delta, stochastic fire-rate masking makes updates asynchronous, and the before/after living-mask intersection clears every channel of cells that are no longer locally alive.
 
-In the ecology implementation, per-organism energy is maintained by the world and supplied through local context; the ordinary tree-training state contains occupancy, material, and hidden channels. The separation is semantic even where storage differs.
+The tree-training state contains occupancy, material, and hidden channels; energy is an environment context channel.
 
 ## Specialist and continuous-family models
 
@@ -48,13 +45,9 @@ In the ecology implementation, per-organism energy is maintained by the world an
 
 `tree_family.yaml` initializes from `runs/tree_specialist/checkpoints/best.pt`. The conversion copies the specialist perception rule into the shared backbone, copies its output rule into all four family heads, and zero-initializes FiLM so every family initially behaves like the specialist. Checkpoint metadata records model kind and input schemas; mismatched tensor shapes are an error.
 
-Separate specialist checkpoints remain useful. Ecology's model router groups organisms by checkpoint and sends each group through its assigned model. This permits shared-family and separate-model studies without combining their cellular states or identities.
+## The tree genome
 
-## Why one-hot interpolation was insufficient
-
-The legacy conditional model uses four one-hot labels (`branching`, `conical`, `radial`, and `mushroom`). Those vectors select classes. Their midpoint is only a soft combination of labels, and the legacy training distribution did not assign that midpoint a target or an interpretable meaning.
-
-The tree genome retains a discrete family for discontinuous topology (`branching`, `conifer`, `broad_canopy`, or `weeping`) and provides nine continuous genes in `[-1, 1]`:
+A one-hot class label only selects a class; its midpoint has no trained target or meaning. The tree genome therefore retains a discrete family for discontinuous topology (`branching`, `conifer`, `broad_canopy`, or `weeping`) and provides nine continuous genes in `[-1, 1]`:
 
 - height
 - trunk thickness
@@ -118,23 +111,11 @@ An archive record stores the semantic genome, environment, style seed, model/che
 
 “Novel” means different from archive entries under configured morphology descriptors. It does not mean biologically novel or guaranteed outside the training set. A bounded mutation at the edge of the trained domain is still out-of-distribution in the statistical sense and may fail. Clamping prevents invalid gene values; validation, not clamping, determines admission.
 
-## Environment conditioning and ecology
+## Environment conditioning
 
-The 12 local context channels are light, water, energy, substrate, obstacles, neighboring-organism occupancy, three gravity components, and three wind components. They reach the NCA before it proposes growth. Ecology then applies resource transport, energy costs, collision resolution, and ownership accounting.
+The 12 local context channels are light, water, energy, substrate, obstacles, neighboring-organism occupancy, three gravity components, and three wind components. They reach the NCA before it proposes growth. A checkpoint without environment inputs follows the explicit zero/default-context compatibility path.
 
-The default shared ecology preset uses semantic `tree_genomes`, `context_channels: 12`, and the environment-trained family checkpoint. A specialist-routed ecology can instead use:
-
-```yaml
-specialist_checkpoints:
-  oak: runs/oak/checkpoints/best.pt
-  pine: runs/pine/checkpoints/best.pt
-organism_model_ids: [oak, pine]
-context_channels: 0  # use 12 only if both specialist checkpoints were trained with it
-```
-
-All specialists in one router config must match the declared state width and context channel count. A legacy checkpoint without environment inputs follows the explicit zero/default-context compatibility path.
-
-The learned-context caveat matters: supplying light or neighbors to an untrained model does not make its response adaptive. The ecology rules can mechanically gate growth and resources, but learned tropism or crowding responses require training targets and transitions containing those signals. Even an environment-trained model is not evidence of cooperation, selection, or open-ended evolution.
+Supplying light or neighbors to an untrained model does not make its response adaptive. Learned tropism or crowding responses require training targets and transitions containing those signals.
 
 ## Presets and dependencies
 
@@ -144,7 +125,6 @@ The learned-context caveat matters: supplying light or neighbors to an untrained
 | `tree_family.yaml` | Continuous shared family | Specialist `best.pt` |
 | `tree_regeneration.yaml` | Damage-trained family | Family `best.pt` |
 | `tree_environment.yaml` | Local-context family | Regeneration `best.pt` |
-| `tree_ecology.yaml` | Shared-family resource world | Environment `best.pt` |
 | `smoke_tree_*.yaml` | Independent CPU plumbing checks | None; output is untrained |
 
 Run all full stages:
@@ -156,20 +136,17 @@ Run all full stages:
 For a first useful run, train only the prerequisite specialist:
 
 ```powershell
-.venv\Scripts\python -m morphovoxel.train_3d --config configs\tree_specialist.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\tree_specialist.yaml
 ```
 
 Run only the independent smoke checks:
 
 ```powershell
-.venv\Scripts\python -m morphovoxel.train_3d --config configs\smoke_tree_specialist.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\smoke_tree_family.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\smoke_tree_regeneration.yaml
-.venv\Scripts\python -m morphovoxel.train_conditional --config configs\smoke_tree_environment.yaml
-.venv\Scripts\python -m morphovoxel.run_ecology --config configs\smoke_tree_ecology.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_specialist.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_family.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_regeneration.yaml
+.venv\Scripts\python -m morphovoxel.train --config configs\smoke_tree_environment.yaml
 ```
-
-The legacy `phase*.yaml`, one-hot conditional studies, regeneration evaluator, and ecology matrix remain available for old checkpoints and controlled comparisons. They do not define the new architecture.
 
 ## RTX 4050 Laptop GPU envelope
 
@@ -188,7 +165,7 @@ The complete default chain performs 21,000 optimizer iterations before counting 
 
 ## Compatibility and current limits
 
-- Existing specialist and legacy one-hot checkpoints remain viewable when their recorded dimensions match.
+- Tree specialist, single-tree gene, and tree-family checkpoints remain viewable when their recorded dimensions match.
 - Old models without context receive no context or an explicit zero/default context path.
 - Checkpoint format, model kind, genome/environment schema versions, target generator version, training ranges, validation panel, and best persistence score are stored where applicable.
 - Procedural-tree target version 4 fixes wind targets to depend on the wind vector visible to the model. Version 3 weights remain loadable with tree-genome schema version 2; training resumes with a rebuilt pool, preserving model/optimizer state, and validation must be rerun. Earlier target/genome layouts remain incompatible.
@@ -196,7 +173,6 @@ The complete default chain performs 21,000 optimizer iterations before counting 
 - Interpolation does not cross discrete topology families.
 - A family model may trade specialist quality for shared capacity.
 - Connected-component measurements are CPU-side and can add validation time.
-- Ecology has finite worlds, fixed resource rules, and no reproduction, inherited weight mutation, or evolutionary selection loop.
 
 ## Design references
 

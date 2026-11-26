@@ -69,7 +69,7 @@ def training_config(settings: dict, trial: dict, source: str, run_name: str) -> 
     for key in ("resume", "initialize_from_specialist"):
         config.pop(key, None)
     config.update(initialize_from_checkpoint=source, run_name=run_name, runs_root="runs",
-                  autoresearch_campaign=settings["run_name"], world_size=16, dimensions=3,
+                  autoresearch_campaign=settings["run_name"], world_size=16,
                   environment_conditioning=False, retain_initialized_base=True,
                   transition_retention_tolerance=.05, validation_steps=256,
                   validation_every=iterations, device=settings.get("device", "auto"),
@@ -183,7 +183,7 @@ def _run_locked(settings: dict, trials: list[dict], configs: list[dict], root: P
             config_path = root / f"trial_{index:02d}.yaml"
             save_config(config, config_path)
             print(f"RESEARCH trial={trial['id']} source={source} hypothesis={trial['hypothesis']}", flush=True)
-            subprocess.run([sys.executable, "-m", "morphovoxel.train_conditional", "--config", str(config_path)], check=True)
+            subprocess.run([sys.executable, "-m", "morphovoxel.train", "--config", str(config_path)], check=True)
             # Fixed final budget, not an opportunistically chosen best snapshot.
             checkpoint = Path("runs") / config["run_name"] / "checkpoints/latest.pt"
             payload = torch.load(checkpoint, map_location="cpu", weights_only=False)

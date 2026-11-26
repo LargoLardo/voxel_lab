@@ -1,7 +1,6 @@
 import pytest
 import torch
 
-from morphovoxel.model_2d import NeuralCA2D
 from morphovoxel.model_3d import NeuralCA3D
 from morphovoxel.state import StateLayout
 from morphovoxel.training.losses import _distance_field, morphology_loss, stability_loss
@@ -25,7 +24,6 @@ def test_distance_field_matches_chebyshev_distance_including_empty_targets(shape
 @pytest.mark.parametrize(
     ("model", "shape", "center", "corner"),
     [
-        (NeuralCA2D(3, 4, fire_rate=1), (1, 3, 9, 9), (4, 4), (0, 0)),
         (NeuralCA3D(3, 4, fire_rate=1), (1, 3, 7, 7, 7), (3, 3, 3), (0, 0, 0)),
     ],
 )
@@ -46,7 +44,6 @@ def test_update_clears_every_channel_in_dead_cells(model, shape, center, corner)
 @pytest.mark.parametrize(
     ("model", "shape", "center"),
     [
-        (NeuralCA2D(3, 4, fire_rate=1), (1, 3, 7, 7), (3, 3)),
         (NeuralCA3D(3, 4, fire_rate=1), (1, 3, 7, 7, 7), (3, 3, 3)),
     ],
 )

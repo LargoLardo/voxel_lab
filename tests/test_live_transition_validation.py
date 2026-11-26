@@ -65,7 +65,7 @@ def test_best_promotion_requires_live_sessions_and_preserves_legacy_checkpoint(t
                   model_width=4, fire_rate=1, iterations=2, transition_source_steps=2,
                   rollout_steps=1, persistence_steps=1, validation_steps=1, validation_recovery_steps=1,
                   validation_every=1, validation_fire_seeds=[71], family_style_seeds=[0])
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     best_path = run / "checkpoints/best.pt"
     best = torch.load(best_path, weights_only=False)
     assert best["step"] == 2 and best["validation"]["live_transition"]["accepted"]
@@ -77,7 +77,7 @@ def test_best_promotion_requires_live_sessions_and_preserves_legacy_checkpoint(t
         payload["config"].pop("gene_transition_validation_version")
         payload["validation"].pop("live_transition")
         torch.save(payload, path)
-    trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1}, dimensions=3, conditional=True)
+    trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1})
     assert not best_path.exists()
     assert len(list(best_path.parent.glob("best_before_live_session_*.pt"))) == 1
     latest = torch.load(run / "checkpoints/latest.pt", weights_only=False)
