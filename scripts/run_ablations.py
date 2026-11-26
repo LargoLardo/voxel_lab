@@ -1,6 +1,7 @@
 """Train, benchmark, and summarize the weeping 16³ ablations, one run at a time.
 
-All runs start from runs/WEEPING_SPEC/checkpoints/best.pt with configs/tree_family.yaml:
+First retrains the weeping specialist on the current target version (WEEPING_SPEC used
+version 4), then starts every arm from its best.pt with configs/tree_family.yaml:
   pair_on / pair_off   variation, counterfactual_weight 1 vs 0, seeds 0-2
   rehearsal_off        variation without the dedicated base batches, seeds 0-2 (pair_on is "on")
   live                 gene_transition from each pair_on checkpoint, seeds 0-2
@@ -9,8 +10,8 @@ All runs start from runs/WEEPING_SPEC/checkpoints/best.pt with configs/tree_fami
 Each final latest.pt is scored on the fixed benchmark (morphovoxel.research_eval).
 Live runs and their pair_on sources are also scored on the 32 weeping cases of the
 gene-transition validation panel. Finished steps are skipped; an interrupted run
-resumes from its latest checkpoint. --pilot runs pair_on/pair_off at 2,000 updates.
-Writes runs/ABLATIONS[_PILOT]/summary.md and results.json after every run.
+resumes from its latest checkpoint. Writes runs/ABLATIONS/summary.md and results.json
+after every run.
 """
 from __future__ import annotations
 
@@ -30,20 +31,18 @@ from morphovoxel.metrics import paired_bootstrap_interval
 from morphovoxel.validation import ValidationCriteria, build_gene_transition_panel, validate_panel
 
 ROOT = Path(__file__).resolve().parents[1]
-SPECIALIST = "runs/WEEPING_SPEC/checkpoints/best.pt"
+SPECIALIST = "runs/ABL_specialist/checkpoints/best.pt"
 SEEDS = (0, 1, 2)
 METRICS = ("gene_response", "mean_iou", "worst_iou", "base_iou_style42", "max_state", "mean_drift",
            "retention_iou_start", "retention_iou_end", "edit_accuracy", "destination_iou", "source_iou")
 
 
-def plan(pilot: bool) -> list[tuple[str, dict]]:
+def plan() -> list[tuple[str, dict]]:
+    specialist = load_config(ROOT / "configs/tree_specialist.yaml")
+    specialist.update(iterations=8000, tree_genome={"family": "weeping", "style_seed": 42, "genes": {}}, live_preview=False)
     base = load_config(ROOT / "configs/tree_family.yaml")
     base.update(family_curriculum="variation", initialize_from_checkpoint=SPECIALIST, live_preview=False)
-    if pilot:
-        base["iterations"] = 2000
-        return [("PILOT_pair_on_s0", {**base, "seed": 0}),
-                ("PILOT_pair_off_s0", {**base, "seed": 0, "counterfactual_weight": 0.0})]
-    runs = []
+    runs = [("specialist", specialist)]
     for seed in SEEDS:
         runs += [(f"pair_on_s{seed}", {**base, "seed": seed}),
                  (f"pair_off_s{seed}", {**base, "seed": seed, "counterfactual_weight": 0.0})]
@@ -142,8 +141,7 @@ def summarize(out: Path, results: dict[str, dict]) -> None:
             values = [results[name][metric] for name in names if metric in results[name]]
             cells.append(f"{np.mean(values):.3f} ± {np.std(values, ddof=1) if len(values) > 1 else 0:.3f}" if values else "")
         lines.append(f"| {arm} | {len(names)} | " + " | ".join(cells) + " |")
-    comparisons = [("pair_on", "pair_off", ("gene_response", "iou")), ("pair_on", "rehearsal_off", ("iou", "base iou")),
-                   ("PILOT_pair_on", "PILOT_pair_off", ("gene_response", "iou"))]
+    comparisons = [("pair_on", "pair_off", ("gene_response", "iou")), ("pair_on", "rehearsal_off", ("iou", "base iou"))]
     lines.append("\nPaired benchmark-case differences (left − right), bootstrap 95% CI across cases and seeds:\n")
     for left, right, fields in comparisons:
         seeds = sorted({name.rsplit("_s", 1)[1] for name in arms.get(left, [])} & {name.rsplit("_s", 1)[1] for name in arms.get(right, [])})
@@ -161,15 +159,15 @@ def summarize(out: Path, results: dict[str, dict]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--pilot", action="store_true")
-    pilot = parser.parse_args().pilot
-    out = ROOT / "runs" / ("ABLATIONS_PILOT" if pilot else "ABLATIONS")
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args()
+    out = ROOT / "runs" / "ABLATIONS"
     (out / "configs").mkdir(parents=True, exist_ok=True)
     results = {}
-    for name, config in plan(pilot):
+    for name, config in plan():
         run = ROOT / "runs" / f"ABL_{name}"
         train(run, config, out / "configs")
+        if name == "specialist":
+            continue  # The fixed benchmark scores gene models; the specialist is their shared start.
         results[name] = measure(run)
         if name.startswith("live_"):
             results[name].update({key: value for key, value in edit_eval(run).items() if key != "rows"})
