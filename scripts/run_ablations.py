@@ -130,6 +130,16 @@ def paired_cases(left: list[Path], right: list[Path], field: str, *, base_only: 
     return pairs
 
 
+def edit_pairs(left: list[Path], right: list[Path]) -> list[tuple[float, float]]:
+    """Match live-edit cases by training seed and case id; skip edits whose targets do not differ."""
+    pairs = []
+    for a, b in zip(left, right):
+        rows = [{r["case"]: r["transition_edit_accuracy"] for r in json.loads((run / "edit_eval.json").read_text())["rows"]
+                 if r.get("transition_edited_voxels", 0) > 0} for run in (a, b)]
+        pairs += [(rows[0][key], rows[1][key]) for key in sorted(rows[0].keys() & rows[1].keys())]
+    return pairs
+
+
 def summarize(out: Path, results: dict[str, dict]) -> None:
     arms: dict[str, list[str]] = {}
     for name in results:
@@ -154,6 +164,17 @@ def summarize(out: Path, results: dict[str, dict]) -> None:
                 continue
             mean, low, high = paired_bootstrap_interval(*zip(*pairs))
             lines.append(f"- {left} − {right}, {field}: {mean:+.3f} [{low:+.3f}, {high:+.3f}] over {len(pairs)} cases, seeds {', '.join(seeds)}")
+    seeds = [name.rsplit("_s", 1)[1] for name in arms.get("live", [])]
+    if seeds:
+        pairs = edit_pairs([out.parent / f"ABL_live_s{s}" for s in seeds], [out.parent / f"ABL_pair_on_s{s}" for s in seeds])
+        mean, low, high = paired_bootstrap_interval(*zip(*pairs))
+        lines.append(f"- live − pair_on, edit accuracy: {mean:+.3f} [{low:+.3f}, {high:+.3f}] over {len(pairs)} edits, seeds {', '.join(seeds)}")
+    lines.append("\nPer seed, in seed order:\n")
+    for arm, names in arms.items():
+        values = {metric: [results[name][metric] for name in names if metric in results[name]]
+                  for metric in ("gene_response", "mean_iou", "base_iou_style42", "max_state", "edit_accuracy")}
+        lines.append(f"- {arm}: " + "; ".join(f"{metric} " + " / ".join(f"{value:.3f}" for value in found)
+                                             for metric, found in values.items() if found))
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     (out / "results.json").write_text(json.dumps(results, indent=2))
 
