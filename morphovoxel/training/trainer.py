@@ -25,7 +25,7 @@ from ..targets import make_tree_target
 from ..targets.targets_3d import TREE_TARGET_VERSION
 from ..utils import create_run_directory, metadata, steps_per_second, write_json, write_live_preview
 from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCriteria, build_candidate_panel, build_gene_response_panel, build_gene_transition_panel, build_transition_panel, build_validation_panel, validate_panel, validate_gene_transition_sessions
-from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets, seed_stability_loss
+from .losses import _distance_field, changed_voxel_loss, counterfactual_loss, morphology_loss, prepare_morphology_targets, seed_stability_loss
 from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, gene_focus_weights, gene_condition_schedule, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
 from .state_pool import StatePool
 from .transition import base_reference, family_pool, replay_recipe, replay_sampling_options, retention_panel, retention_metrics, retention_failures, inherit_retention, transition_rank
@@ -448,6 +448,11 @@ def train(config: dict) -> Path:
         raise ValueError("base_rehearsal must be true or false")
     if not base_rehearsal and transition_training:
         raise ValueError("base_rehearsal: false is only supported for variation curricula")
+    # "changed_voxels" is an ablation: same voxel weighting, no comparison between pair members.
+    pair_loss = {"difference": counterfactual_loss, "changed_voxels": changed_voxel_loss}.get(
+        config.get("counterfactual_loss_mode", "difference"))
+    if pair_loss is None:
+        raise ValueError("counterfactual_loss_mode must be difference or changed_voxels")
     transition_state = None
     transition_source_steps = config.get("transition_source_steps", 128)
     if rehearsal_training:
@@ -954,7 +959,7 @@ def train(config: dict) -> Path:
             prepared_targets=prepared_targets,
         )
         if tree_conditioned and not basic_batch:
-            components["counterfactual"] = counterfactual_loss(final_state, target, layout, material)
+            components["counterfactual"] = pair_loss(final_state, target, layout, material)
             loss = loss + float(config.get("counterfactual_weight", 1.0)) * components["counterfactual"]
         committed_state = final_state
         if persistence_steps:
@@ -969,7 +974,7 @@ def train(config: dict) -> Path:
             components.update({f"persistence_{name}": value for name, value in persistence_components.items()})
             loss = loss + float(config.get("persistence_weight", 1.0)) * persistence_loss
             if tree_conditioned and not basic_batch:
-                persistence_counterfactual = counterfactual_loss(committed_state, target, layout, material)
+                persistence_counterfactual = pair_loss(committed_state, target, layout, material)
                 components["persistence_counterfactual"] = persistence_counterfactual
                 loss = loss + float(config.get("persistence_weight", 1.0)) * float(
                     config.get("counterfactual_weight", 1.0)

@@ -332,6 +332,10 @@ def test_variation_ablation_can_disable_dedicated_base_batches(tmp_path):
     assert not pd.read_csv(run / "logs.csv").neutral_rehearsal_fraction.any()
     with pytest.raises(ValueError, match="only supported for variation"):
         trainer.train({**config, "run_name": "live", "family_curriculum": "gene_transition"})
+    voxels = trainer.train({**config, "run_name": "voxels", "counterfactual_loss_mode": "changed_voxels"})
+    assert (pd.read_csv(voxels / "logs.csv").counterfactual > 0).all()
+    with pytest.raises(ValueError, match="counterfactual_loss_mode"):
+        trainer.train({**config, "run_name": "bogus", "counterfactual_loss_mode": "bogus"})
 
 
 def test_legacy_variation_recovers_original_reference_and_handoffs_keep_it(tmp_path):

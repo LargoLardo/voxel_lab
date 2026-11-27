@@ -6,6 +6,10 @@ version 4), then starts every arm from its best.pt with configs/tree_family.yaml
   rehearsal_off        variation without the dedicated base batches, seeds 0-2 (pair_on is "on")
   live                 gene_transition from each pair_on checkpoint, seeds 0-2
   magnitude_0.1 / _1   variation with loss_weights.magnitude 0.1 / 1 (0.01 is pair_on), seed 0
+  voxel_weight         counterfactual_loss_mode changed_voxels: the paired loss's voxel weighting
+                       without comparing pair members, seeds 0-2
+  <family>_pair_on/off pair_on/pair_off for branching, conifer and broad_canopy, each from its
+                       own retrained specialist, seeds 0-2 (seed-major order)
 
 Each final latest.pt is scored on the fixed benchmark (morphovoxel.research_eval).
 Live runs and their pair_on sources are also scored on the 32 weeping cases of the
@@ -26,23 +30,28 @@ import pandas as pd
 import torch
 
 from morphovoxel.config import load_config, save_config
+from morphovoxel.genomes import FAMILY_GENE_NAMES, TreeGenome
 from morphovoxel.lab import LabSession
 from morphovoxel.metrics import paired_bootstrap_interval
+from morphovoxel.targets import make_tree_target
 from morphovoxel.validation import ValidationCriteria, build_gene_transition_panel, validate_panel
 
 ROOT = Path(__file__).resolve().parents[1]
 SPECIALIST = "runs/ABL_specialist/checkpoints/best.pt"
 SEEDS = (0, 1, 2)
+FAMILIES = ("branching", "conifer", "broad_canopy")
 METRICS = ("gene_response", "mean_iou", "worst_iou", "base_iou_style42", "max_state", "mean_drift",
            "retention_iou_start", "retention_iou_end", "edit_accuracy", "destination_iou", "source_iou")
 
 
 def plan() -> list[tuple[str, dict]]:
     specialist = load_config(ROOT / "configs/tree_specialist.yaml")
-    specialist.update(iterations=8000, tree_genome={"family": "weeping", "style_seed": 42, "genes": {}}, live_preview=False)
+    specialist.update(iterations=8000, live_preview=False)
+    def specialist_of(family: str) -> dict:
+        return {**specialist, "tree_genome": {"family": family, "style_seed": 42, "genes": {}}}
     base = load_config(ROOT / "configs/tree_family.yaml")
     base.update(family_curriculum="variation", initialize_from_checkpoint=SPECIALIST, live_preview=False)
-    runs = [("specialist", specialist)]
+    runs = [("specialist", specialist_of("weeping"))]
     for seed in SEEDS:
         runs += [(f"pair_on_s{seed}", {**base, "seed": seed}),
                  (f"pair_off_s{seed}", {**base, "seed": seed, "counterfactual_weight": 0.0})]
@@ -52,6 +61,12 @@ def plan() -> list[tuple[str, dict]]:
              for seed in SEEDS]
     runs += [(f"magnitude_{weight:g}_s0", {**base, "seed": 0, "loss_weights": {**base["loss_weights"], "magnitude": weight}})
              for weight in (0.1, 1.0)]
+    runs += [(f"voxel_weight_s{seed}", {**base, "seed": seed, "counterfactual_loss_mode": "changed_voxels"}) for seed in SEEDS]
+    runs += [(f"specialist_{family}", specialist_of(family)) for family in FAMILIES]
+    for seed in SEEDS:
+        for family in FAMILIES:
+            start = {**base, "seed": seed, "initialize_from_checkpoint": f"runs/ABL_specialist_{family}/checkpoints/best.pt"}
+            runs += [(f"{family}_pair_on_s{seed}", start), (f"{family}_pair_off_s{seed}", {**start, "counterfactual_weight": 0.0})]
     return runs
 
 
@@ -140,6 +155,29 @@ def edit_pairs(left: list[Path], right: list[Path]) -> list[tuple[float, float]]
     return pairs
 
 
+def gene_responses(run: Path) -> dict[str, float]:
+    """Mean final gene response per gene, counting each low/high benchmark pair once."""
+    values: dict[str, list[float]] = {}
+    for row in json.loads((run / "benchmark.json").read_text())["rows"]:
+        if row["steps"] == 1024 and row["gene_response"] is not None and float(row["case"].rsplit(":", 1)[1]) < 0:
+            values.setdefault(row["case"].split(":")[0], []).append(row["gene_response"])
+    return {gene: float(np.mean(found)) for gene, found in values.items()}
+
+
+def changed_voxels(family: str) -> dict[str, float]:
+    """Mean voxels each gene changes between its benchmark pairs (both styles, ±0.5 and ±1)."""
+    counts = {}
+    for gene in FAMILY_GENE_NAMES:
+        found = []
+        for style in (42, 970806):
+            base = TreeGenome(family=family, style_seed=style)
+            for value in (1., .5):
+                (low, low_materials), (high, high_materials) = (make_tree_target(base.with_values({gene: x}), 16) for x in (-value, value))
+                found.append(float((((low > .5) != (high > .5)) | ((low > .5) & (high > .5) & (low_materials != high_materials))).sum()))
+        counts[gene] = float(np.mean(found))
+    return counts
+
+
 def summarize(out: Path, results: dict[str, dict]) -> None:
     arms: dict[str, list[str]] = {}
     for name in results:
@@ -151,7 +189,9 @@ def summarize(out: Path, results: dict[str, dict]) -> None:
             values = [results[name][metric] for name in names if metric in results[name]]
             cells.append(f"{np.mean(values):.3f} ± {np.std(values, ddof=1) if len(values) > 1 else 0:.3f}" if values else "")
         lines.append(f"| {arm} | {len(names)} | " + " | ".join(cells) + " |")
-    comparisons = [("pair_on", "pair_off", ("gene_response", "iou")), ("pair_on", "rehearsal_off", ("iou", "base iou"))]
+    comparisons = [("pair_on", "pair_off", ("gene_response", "iou")), ("pair_on", "rehearsal_off", ("iou", "base iou")),
+                   ("pair_on", "voxel_weight", ("gene_response", "iou")), ("voxel_weight", "pair_off", ("gene_response", "iou"))]
+    comparisons += [(f"{family}_pair_on", f"{family}_pair_off", ("gene_response", "iou")) for family in FAMILIES]
     lines.append("\nPaired benchmark-case differences (left − right), bootstrap 95% CI across cases and seeds:\n")
     for left, right, fields in comparisons:
         seeds = sorted({name.rsplit("_s", 1)[1] for name in arms.get(left, [])} & {name.rsplit("_s", 1)[1] for name in arms.get(right, [])})
@@ -169,6 +209,20 @@ def summarize(out: Path, results: dict[str, dict]) -> None:
         pairs = edit_pairs([out.parent / f"ABL_live_s{s}" for s in seeds], [out.parent / f"ABL_pair_on_s{s}" for s in seeds])
         mean, low, high = paired_bootstrap_interval(*zip(*pairs))
         lines.append(f"- live − pair_on, edit accuracy: {mean:+.3f} [{low:+.3f}, {high:+.3f}] over {len(pairs)} edits, seeds {', '.join(seeds)}")
+    lines.append("\nPer-gene gain (left − right, mean over shared seeds) against voxels the gene changes:\n")
+    for family, left, right in [("weeping", "pair_on", "pair_off"), ("weeping", "voxel_weight", "pair_off"), ("weeping", "pair_on", "voxel_weight"),
+                                *((family, f"{family}_pair_on", f"{family}_pair_off") for family in FAMILIES)]:
+        seeds = sorted({name.rsplit("_s", 1)[1] for name in arms.get(left, [])} & {name.rsplit("_s", 1)[1] for name in arms.get(right, [])})
+        if not seeds:
+            continue
+        responses = [(gene_responses(out.parent / f"ABL_{left}_s{s}"), gene_responses(out.parent / f"ABL_{right}_s{s}")) for s in seeds]
+        gains = {gene: float(np.mean([a[gene] - b[gene] for a, b in responses])) for gene in FAMILY_GENE_NAMES}
+        counts = changed_voxels(family)
+        ranks = [np.argsort(np.argsort([values[gene] for gene in FAMILY_GENE_NAMES])) for values in (counts, gains)]
+        rho = float(np.corrcoef(*ranks)[0, 1])
+        ordered = sorted(FAMILY_GENE_NAMES, key=counts.get)
+        lines.append(f"- {left} − {right} ({family}, seeds {', '.join(seeds)}): Spearman {rho:+.2f}; "
+                     + ", ".join(f"{gene} {counts[gene]:.0f}v {gains[gene]:+.2f}" for gene in ordered))
     lines.append("\nPer seed, in seed order:\n")
     for arm, names in arms.items():
         values = {metric: [results[name][metric] for name in names if metric in results[name]]
@@ -187,7 +241,7 @@ def main() -> None:
     for name, config in plan():
         run = ROOT / "runs" / f"ABL_{name}"
         train(run, config, out / "configs")
-        if name == "specialist":
+        if name.startswith("specialist"):
             continue  # The fixed benchmark scores gene models; the specialist is their shared start.
         results[name] = measure(run)
         if name.startswith("live_"):
