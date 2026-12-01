@@ -1,8 +1,7 @@
 from pathlib import Path
 
 from morphovoxel.config import load_config
-from morphovoxel.environment import ENVIRONMENT_CHANNELS, EnvironmentSpec
-from morphovoxel.genomes import TreeGenome
+from morphovoxel.environment import EnvironmentSpec
 
 
 ROOT = Path(__file__).parents[1]
@@ -16,28 +15,21 @@ def test_tree_presets_form_a_parseable_checkpoint_pipeline():
     assert configs["tree_family.yaml"]["family_curriculum"] == "full"
     assert configs["tree_regeneration.yaml"]["resume"] == "runs/tree_family/checkpoints/best.pt"
     assert configs["tree_environment.yaml"]["resume"] == "runs/tree_regeneration/checkpoints/best.pt"
-    assert configs["tree_ecology.yaml"]["checkpoint"] == "runs/tree_environment/checkpoints/best.pt"
 
     shape_fields = ("materials", "hidden_channels", "model_width")
     model_presets = (
         "tree_specialist.yaml", "tree_family.yaml", "tree_regeneration.yaml",
-        "tree_environment.yaml", "tree_ecology.yaml",
+        "tree_environment.yaml",
     )
     assert len({tuple(configs[name][field] for field in shape_fields) for name in model_presets}) == 1
-    assert all(configs[name]["environment_conditioning"] for name in model_presets[1:-1])
+    assert all(configs[name]["environment_conditioning"] for name in model_presets[1:])
 
     commands = configs["full_experiment.yaml"]["commands"]
     assert [Path(path).name for _, path in commands] == [
         "tree_specialist.yaml", "tree_family.yaml", "tree_regeneration.yaml",
-        "tree_environment.yaml", "tree_ecology.yaml",
+        "tree_environment.yaml",
     ]
     assert all((ROOT / path).is_file() for _, path in commands)
-
-    for name in ("tree_ecology.yaml", "smoke_tree_ecology.yaml"):
-        config = configs[name]
-        assert config["context_channels"] == len(ENVIRONMENT_CHANNELS)
-        assert len(config["tree_genomes"]) == config["organisms"]
-        assert all(TreeGenome.from_dict(value) for value in config["tree_genomes"])
 
     assert all(
         EnvironmentSpec.from_dict(value)
@@ -87,4 +79,3 @@ def test_tree_presets_form_a_parseable_checkpoint_pipeline():
     assert environment["persistence_steps"] == [32, 96]
     assert environment["validation_steps"] == 512
     assert environment["validation_recovery_steps"] == 128
-    assert "checkpoint" not in configs["smoke_tree_ecology.yaml"]

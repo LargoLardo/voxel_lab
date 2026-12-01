@@ -12,13 +12,12 @@ from morphovoxel.checkpointing import (
 )
 from morphovoxel.environment import ENVIRONMENT_CHANNELS, ENVIRONMENT_SCHEMA_VERSION
 from morphovoxel.genomes import TREE_GENOME_VERSION, TreeGenome
-from morphovoxel.model_2d import NeuralCA2D
 from morphovoxel.model_3d import NeuralCA3D, TreeFamilyNCA3D
 from morphovoxel.targets.targets_3d import TREE_TARGET_VERSION
 
 
 def test_checkpoint_roundtrip(tmp_path):
-    model = NeuralCA2D(3, 4)
+    model = NeuralCA3D(3, 4)
     original = {key: value.clone() for key, value in model.state_dict().items()}
     save_checkpoint(tmp_path / "model.pt", model, step=9)
     for parameter in model.parameters():
@@ -32,7 +31,7 @@ def test_checkpoint_roundtrip(tmp_path):
 
 @pytest.mark.parametrize("existing", [False, True])
 def test_failed_checkpoint_write_preserves_previous_file_and_cleans_temporary(tmp_path, monkeypatch, existing):
-    model = NeuralCA2D(3, 4)
+    model = NeuralCA3D(3, 4)
     checkpoint = tmp_path / "latest.pt"
     if existing:
         save_checkpoint(checkpoint, model, step=7)
@@ -158,10 +157,10 @@ def test_tree_specialist_metadata_keeps_target_schemas_separate_from_context_wid
 
 
 def test_load_checkpoint_preserves_unversioned_app_checkpoints(tmp_path):
-    source = NeuralCA2D(3, 4)
+    source = NeuralCA3D(3, 4)
     path = tmp_path / "legacy.pt"
-    torch.save({"model": source.state_dict(), "step": 3, "config": {"dimensions": 2}}, path)
-    destination = NeuralCA2D(3, 4)
+    torch.save({"model": source.state_dict(), "step": 3, "config": {}}, path)
+    destination = NeuralCA3D(3, 4)
 
     payload = load_checkpoint(path, destination)
 

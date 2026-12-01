@@ -73,9 +73,9 @@ def test_restart_recovers_live_jobs_and_stop_controls(tmp_path, monkeypatch, fin
         "while not config.with_suffix('.finish').exists(): time.sleep(.02)\n",
         encoding="utf-8",
     )
-    monkeypatch.setitem(CONFIGS, "smoke_2d.yaml", ("2d", "Test", "Test", "worker.py"))
+    monkeypatch.setitem(CONFIGS, "smoke_tree_specialist.yaml", ("specialist", "Test", "Test", "worker.py"))
     first = create_server(project, port=0)
-    payload = {"config": "smoke_2d.yaml", "content": "dimensions: 2\n", "device": "cpu", "run_name": "recovered"}
+    payload = {"config": "smoke_tree_specialist.yaml", "content": "model_kind: tree_specialist\n", "device": "cpu", "run_name": "recovered"}
     original = _launch(first, payload)
     process = first.jobs[original["id"]]["process"]
     first.server_close()
@@ -146,9 +146,9 @@ def test_pause_resume_freezes_the_job_and_children_and_survives_dashboard_restar
         " print('child' if child else 'parent', flush=True)\n"
         " time.sleep(.02)\n"
     )
-    monkeypatch.setitem(CONFIGS, "smoke_2d.yaml", ("2d", "Test", "Test", "worker.py"))
+    monkeypatch.setitem(CONFIGS, "smoke_tree_specialist.yaml", ("specialist", "Test", "Test", "worker.py"))
     server = create_server(tmp_path, port=0)
-    view = _launch(server, {"config": "smoke_2d.yaml", "content": "dimensions: 2\n", "device": "cpu"})
+    view = _launch(server, {"config": "smoke_tree_specialist.yaml", "content": "model_kind: tree_specialist\n", "device": "cpu"})
     job = server.jobs[view["id"]]
     process = job["process"]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -409,7 +409,7 @@ assert.equal(editor.value,'hidden_layers: [32, 32]\niterations: 10\n');
     subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("preset,section", [("full_experiment.yaml", "overrides"), ("ecology_experiments.yaml", "base")])
+@pytest.mark.parametrize("preset,section", [("full_experiment.yaml", "overrides")])
 def test_launch_preserves_and_validates_nested_model_settings(tmp_path, monkeypatch, preset, section):
     from morphovoxel.config import load_config
 
@@ -454,8 +454,7 @@ let kind='family';
 const state={runs:[
   {name:'specialist',kind:'specialist',model_kind:'tree_specialist',context_channels:0,tree_schema_compatible:true,checkpoints:['best.pt']},
   {name:'basic_families',kind:'family',model_kind:'tree_family',context_channels:12,tree_schema_compatible:true,checkpoints:['best.pt','basic_families.pt']},
-  {name:'outdated',kind:'family',model_kind:'tree_family',context_channels:12,tree_schema_compatible:false,checkpoints:['best.pt']},
-  {name:'legacy',kind:'conditional',model_kind:'legacy_conditional',context_channels:0,checkpoints:['best.pt']}
+  {name:'outdated',kind:'family',model_kind:'tree_family',context_channels:12,tree_schema_compatible:false,checkpoints:['best.pt']}
 ]};
 $('#configSelect').value='tree_family.yaml';
 """ + next(line for line in HTML.splitlines() if line.startswith("const specialistGenomePattern=")) + "\n".join(functions) + r"""
@@ -470,7 +469,7 @@ for(const mode of ['full','basics','variation','transition','gene_transition']){
   assert.equal($('#dependencyCheckpoint').value,'runs/basic_families/checkpoints/best.pt');
   assert.match($('#dependencyCheckpoint').innerHTML,/runs\/specialist\/checkpoints\/best.pt/);
   assert.match($('#dependencyCheckpoint').innerHTML,/basic_families.pt/);
-  assert.doesNotMatch($('#dependencyCheckpoint').innerHTML,/outdated|legacy/);
+  assert.doesNotMatch($('#dependencyCheckpoint').innerHTML,/outdated/);
   setDependencyCheckpoint('runs/specialist/checkpoints/best.pt');
   assert.equal(yamlText('initialize_from_checkpoint'),'runs/specialist/checkpoints/best.pt');
   assert.equal(yamlText('family_curriculum'),mode);
@@ -502,7 +501,7 @@ for(const mode of ['variation','gene_transition']){
 
   assert.match($('#dependencyCheckpoint').innerHTML,/conifer_genes|specialist/);
   assert.match($('#dependencyCheckpoint').innerHTML,/basic_families/);
-  assert.doesNotMatch($('#dependencyCheckpoint').innerHTML,/outdated|legacy/);
+  assert.doesNotMatch($('#dependencyCheckpoint').innerHTML,/outdated/);
   assert.equal($('#dependencyCheckpoint').value,'runs/conifer_genes/checkpoints/best.pt');
   setDependencyCheckpoint('runs/basic_families/checkpoints/best.pt');
   assert.match($('#familyCurriculumHint').textContent,/all four families/);
@@ -711,22 +710,20 @@ def test_full_presets_precede_smoke_presets_and_missing_dependencies_are_blocked
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     names = list(CONFIGS)
     assert names[0] == "full_experiment.yaml"
-    assert names[1:6] == [
-        "tree_specialist.yaml", "tree_family.yaml", "tree_regeneration.yaml",
-        "tree_environment.yaml", "tree_ecology.yaml",
+    assert names[1:5] == [
+        "tree_specialist.yaml", "tree_family.yaml", "tree_regeneration.yaml", "tree_environment.yaml",
     ]
-    assert all(name.startswith("smoke_") for name in names[-10:])
-    assert names[-5:] == [
-        "smoke_2d.yaml", "smoke_3d.yaml", "smoke_conditional.yaml",
-        "smoke_regeneration.yaml", "smoke_ecology.yaml",
+    assert names[-4:] == [
+        "smoke_tree_specialist.yaml", "smoke_tree_family.yaml",
+        "smoke_tree_regeneration.yaml", "smoke_tree_environment.yaml",
     ]
 
     server = create_server(tmp_path, port=0)
     try:
         with pytest.raises(ValueError, match="launch Full experiment"):
             _launch(server, {
-                "config": "phase4_regeneration.yaml",
-                "content": "checkpoints:\n  regeneration: runs/missing/checkpoints/latest.pt\n",
+                "config": "tree_regeneration.yaml",
+                "content": "model_kind: tree_family\nresume: runs/missing/checkpoints/latest.pt\n",
                 "device": "cpu",
                 "live_preview": True,
             })
@@ -750,19 +747,19 @@ def test_full_presets_precede_smoke_presets_and_missing_dependencies_are_blocked
 
         monkeypatch.setattr("morphovoxel.ui.subprocess.Popen", lambda *args, **kwargs: Process())
         job = _launch(server, {
-            "config": "phase1_2d.yaml",
-            "content": "run_name: phase1_2d\ndimensions: 2\n",
+            "config": "tree_specialist.yaml",
+            "content": "run_name: specialist_ui\nmodel_kind: tree_specialist\n",
             "device": device,
             "live_preview": True,
         })
-        assert job["run_name"] == "phase1_2d"
+        assert job["run_name"] == "specialist_ui"
     finally:
         server.server_close()
 
 
 def test_dashboard_serves_configs_runs_and_blocks_traversal(tmp_path):
     (tmp_path / "configs").mkdir()
-    (tmp_path / "configs" / "smoke_2d.yaml").write_text("run_name: demo\ndimensions: 2\n", encoding="utf-8")
+    (tmp_path / "configs" / "smoke_tree_specialist.yaml").write_text("run_name: demo\nmodel_kind: tree_specialist\n", encoding="utf-8")
     visual = tmp_path / "runs" / "demo" / "visualizations"
     visual.mkdir(parents=True)
     (visual / "growth.gif").write_bytes(b"GIF89a")
@@ -773,13 +770,13 @@ def test_dashboard_serves_configs_runs_and_blocks_traversal(tmp_path):
     )
 
     state = build_state(tmp_path)
-    assert state["configs"][0]["name"] == "smoke_2d.yaml"
+    assert state["configs"][0]["name"] == "smoke_tree_specialist.yaml"
     assert [item["name"] for item in state["runs"][0]["media"]] == ["growth.gif"]
     with pytest.raises(ValueError):
         _inside(tmp_path / "runs", "../pyproject.toml")
 
     server = create_server(tmp_path, port=0)
-    payload = {"config": "smoke_2d.yaml", "content": "dimensions: 2\n", "device": "cpu", "live_preview": True}
+    payload = {"config": "smoke_tree_specialist.yaml", "content": "model_kind: tree_specialist\n", "device": "cpu", "live_preview": True}
     with pytest.raises(ValueError, match="already exists"):
         _launch(server, {**payload, "run_name": "demo"})
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -793,12 +790,13 @@ def test_dashboard_serves_configs_runs_and_blocks_traversal(tmp_path):
         assert "Quick settings" in root
         assert "View Checkpoints" in root
         assert "Specialist" in root and "Tree Genome Lab" in root and "Environment Lab" in root
-        assert "Variant Archive" in root and "Legacy" in root
+        assert "Variant Archive" in root and "Full pipeline" in root
+        assert "Legacy" not in root and "Ecology" not in root
         assert "Stability Evaluation" in root
         assert root.index('data-page="specialist"') < root.index('data-page="family"')
         assert root.index('data-page="family"') < root.index('data-page="regeneration"')
         assert root.index('data-page="regeneration"') < root.index('data-page="environment"')
-        assert root.index('data-page="environment"') < root.index('data-page="ecology"')
+        assert root.index('data-page="environment"') < root.index('data-page="pipeline"')
         assert 'id="overviewPage"' in root and 'id="trainingPage"' in root
         assert 'id="evaluationPage"' in root and 'id="evaluationRunButton"' in root
         assert "/api/evaluate" in root and "1,024 and 2,048 steps" in root
@@ -814,7 +812,6 @@ def test_dashboard_serves_configs_runs_and_blocks_traversal(tmp_path):
         assert "tree_genes.yaml" not in CONFIGS
         assert "'tree_regeneration.yaml':{key:'resume'" in root
         assert "'tree_environment.yaml':{key:'resume'" in root
-        assert "'tree_ecology.yaml':{key:'checkpoint'" in root
         assert "No compatible checkpoints found" in root
         assert 'id="labCheckpoint"' in root
         assert 'id="labDeleteCheckpoint"' in root
@@ -842,7 +839,7 @@ def test_dashboard_serves_configs_runs_and_blocks_traversal(tmp_path):
         assert "source=${encodeURIComponent(source)}" in root
         assert "Design lab" not in root
         assert root.index('<option value="voxels">3D voxels</option>') < root.index('<option value="slice">Z slice</option>')
-        assert "meta.dimensions===3?'voxels':'slice'" in root
+        assert "$('#labView').value='voxels'" in root
         assert "Double-click to place a seed" in root
         assert "3D voxels" in root
         assert "Drag to rotate" in root
@@ -1113,7 +1110,6 @@ def test_variant_archive_http_save_filter_preview_and_reload(tmp_path):
         checkpoint_name = "best.pt"
         checkpoint_sha256 = hashlib.sha256(b"checkpoint").hexdigest()
         model_kind = "tree_family"
-        dimensions = 3
         config = {"model_width": 4}
         model = Model()
         state = torch.zeros((1, layout.channels, 12, 12, 12))

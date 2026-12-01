@@ -2,7 +2,7 @@
 
 **Goal: finish the 16×16×16 weeping-tree prototype.** Accurate neutral growth,
 responsive shape genes, and stable repeated live edits while retaining the base.
-Other families, higher resolutions, ecology, environmental adaptation and damage
+Other families, higher resolutions, environmental adaptation and damage
 recovery are outside this campaign. Light tropism is an environment control;
 the benchmark covers the eight shape genes, not light tropism.
 

@@ -1,15 +1,11 @@
 """Exercise the actual Metal backend; skipped on machines without an Apple GPU."""
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 import torch
 
 from morphovoxel.checkpointing import load_checkpoint, save_checkpoint
-from morphovoxel.config import load_config, save_config
-from morphovoxel.damage import damage_2d, damage_3d
+from morphovoxel.damage import damage_3d
 from morphovoxel.environment import EnvironmentSpec
 from morphovoxel.genomes import TreeGenome
 from morphovoxel.lab import LabSession
@@ -45,13 +41,12 @@ def test_mps_rng_checkpoint_and_seeded_damage(tmp_path):
     assert torch.equal(before_cpu, torch.get_rng_state())
     assert torch.equal(before_mps, torch.mps.get_rng_state())
 
-    for dimensions, damage in ((2, damage_2d), (3, damage_3d)):
-        kwargs = dict(dimensions=dimensions, device=device, noise=0.1, random_seed=7)
-        first = seed_state(1, 12, StateLayout(4, 2), **kwargs)
-        assert torch.equal(first, seed_state(1, 12, StateLayout(4, 2), **kwargs))
-        damaged, mask = damage(first, 0.25, "dropout", seed=8)
-        assert torch.equal(mask, damage(first, 0.25, "dropout", seed=8)[1])
-        assert torch.count_nonzero(damaged[..., mask]) == 0
+    kwargs = dict(dimensions=3, device=device, noise=0.1, random_seed=7)
+    first = seed_state(1, 12, StateLayout(4, 2), **kwargs)
+    assert torch.equal(first, seed_state(1, 12, StateLayout(4, 2), **kwargs))
+    damaged, mask = damage_3d(first, 0.25, "dropout", seed=8)
+    assert torch.equal(mask, damage_3d(first, 0.25, "dropout", seed=8)[1])
+    assert torch.count_nonzero(damaged[..., mask]) == 0
 
 
 @pytest.mark.filterwarnings("error:index_put_with_accumulate_mps.*:UserWarning")
@@ -64,7 +59,7 @@ def test_mps_tree_pipeline(tmp_path, caplog):
         "fire_rate": 0.5, "iterations": 1, "rollout_steps": 2,
         "persistence_steps": 1, "validation_steps": 0, "capture_every": 1,
     }
-    specialist = train({**common, "run_name": "specialist", "model_kind": "tree_specialist"}, dimensions=3)
+    specialist = train({**common, "run_name": "specialist", "model_kind": "tree_specialist"})
     assert "GPU operations are not guaranteed deterministic" in caplog.text
     assert json.loads((specialist / "metadata.json").read_text())["deterministic_algorithms"] is False
     config = {
@@ -74,13 +69,13 @@ def test_mps_tree_pipeline(tmp_path, caplog):
         "environment_start_fraction": 0.0,
         "gradient_accumulation": True, "gradient_accumulation_steps": 2,
     }
-    family = train(config, dimensions=3, conditional=True)
+    family = train(config)
     config.pop("initialize_from_specialist")
     resumed = train({
         **config, "run_name": "resumed", "resume": str(family / "checkpoints/latest.pt"),
         "fresh_fraction": 0.0, "damage_probability": 1.0, "damage_min_age": 0,
         "damage_types": ["dropout"],
-    }, dimensions=3, conditional=True)
+    })
     payload = torch.load(resumed / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
     assert payload["step"] == 2
     specs = payload["pool"]["environment_specs"]
@@ -100,11 +95,3 @@ def test_mps_tree_pipeline(tmp_path, caplog):
     assert torch.equal(before, torch.mps.get_rng_state())
     assert trial.to_dict() == validate_candidate(lab.model, case, **kwargs).to_dict()
     assert trial.metrics["finite_state"] == 1
-
-    ecology = load_config(Path(__file__).parents[1] / "configs/smoke_tree_ecology.yaml")
-    ecology.update(device="mps", runs_root=str(tmp_path), checkpoint=str(resumed / "checkpoints/latest.pt"))
-    ecology_config = tmp_path / "ecology.yaml"
-    save_config(ecology, ecology_config)
-    subprocess.run([sys.executable, "-m", "morphovoxel.run_ecology", "--config", str(ecology_config)], check=True)
-    metadata = json.loads((tmp_path / "smoke_tree_ecology/metadata.json").read_text())
-    assert metadata["device"] == "mps"

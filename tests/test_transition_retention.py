@@ -29,7 +29,7 @@ def test_gene_edits_and_holds_continue_saved_destination_states(tmp_path, monkey
                   hidden_channels=1, model_width=4, fire_rate=1., environment_conditioning=False,
                   iterations=1, rollout_steps=1, persistence_steps=1, transition_source_steps=2,
                   transition_fresh_fraction=0., validation_steps=0, family_style_seeds=[0])
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     path = run / "checkpoints/latest.pt"
     previous = torch.load(path, weights_only=False)
     assert previous["pool"]["ages"].eq(4).all()
@@ -40,7 +40,7 @@ def test_gene_edits_and_holds_continue_saved_destination_states(tmp_path, monkey
         batch = pool.sample_stratified_pairs(16, previous["transition_state"]["cursors"]["transition"])
         calls.clear()
         monkeypatch.setattr(trainer.random, "random", lambda: choice)
-        trainer.train({**config, "resume": str(path)}, dimensions=3, conditional=True)
+        trainer.train({**config, "resume": str(path)})
         torch.testing.assert_close(calls[0][0], batch.states)
         neighbor = torch.arange(16) ^ 1 if choice == .9 else torch.arange(16)
         torch.testing.assert_close(calls[0][2], batch.genomes[neighbor])
@@ -59,7 +59,7 @@ def test_gene_edits_and_holds_continue_saved_destination_states(tmp_path, monkey
     torch.save(previous, path)
     base_pool = previous["transition_state"]["pools"]["neutral"]
     monkeypatch.setattr(trainer.random, "random", lambda: .6)
-    trainer.train({**config, "resume": str(path)}, dimensions=3, conditional=True)
+    trainer.train({**config, "resume": str(path)})
     upgraded = torch.load(path, weights_only=False)
     assert (upgraded["pool"]["genomes"][::2] != upgraded["pool"]["genomes"][1::2]).any(1).all()
     assert upgraded["pool"]["ages"][2:].eq(10).all()
@@ -95,7 +95,7 @@ def test_rehearsal_pools_are_isolated_and_resume_without_narrowing(tmp_path, mon
                   iterations=1, family_curriculum_iterations=8000, transition_source_steps=2, rollout_steps=1,
                   persistence_steps=1, validation_steps=0, family_style_seeds=[0])
     monkeypatch.setattr(trainer.random, "random", lambda: .3)
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     path = run / "checkpoints/latest.pt"
     first = torch.load(path, weights_only=False)
     replay = first["transition_state"]
@@ -107,7 +107,7 @@ def test_rehearsal_pools_are_isolated_and_resume_without_narrowing(tmp_path, mon
     assert pd.read_csv(run / "logs.csv").variation_rehearsal_fraction.iloc[0] == 1
     config.pop("initialize_from_checkpoint")
     monkeypatch.setattr(trainer.random, "random", lambda: 0)
-    resumed = trainer.train({**config, "run_name": "resumed", "resume": str(path)}, dimensions=3, conditional=True)
+    resumed = trainer.train({**config, "run_name": "resumed", "resume": str(path)})
     second = torch.load(resumed / "checkpoints/latest.pt", weights_only=False)
     assert second["config"]["transition_replay"] == first["config"]["transition_replay"]
     for key, value in replay["pools"]["variation"].items():
@@ -137,7 +137,7 @@ def test_best_requires_retention_and_quality_to_break_zero_score_ties(tmp_path, 
                   fire_rate=1, iterations=4, transition_source_steps=2, rollout_steps=1, persistence_steps=1,
                   validation_steps=1, validation_recovery_steps=1, validation_every=1,
                   validation_fire_seeds=[71], family_style_seeds=[0])
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     best = torch.load(run / "checkpoints/best.pt", weights_only=False)
     latest = torch.load(run / "checkpoints/latest.pt", weights_only=False)
     assert best["step"] == 3 and latest["step"] == 4
@@ -149,13 +149,13 @@ def test_best_requires_retention_and_quality_to_break_zero_score_ties(tmp_path, 
     # Resume retains the ORIGINAL baseline, rather than accepting another .05 drop.
     retained_values = iter((.72,))
     edit_values = iter((.99,))
-    trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1}, dimensions=3, conditional=True)
+    trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1})
     resumed = torch.load(run / "checkpoints/latest.pt", weights_only=False)
     assert resumed["step"] == 5 and not resumed["validation"]["retention"]["eligible"]
     assert torch.load(run / "checkpoints/best.pt", weights_only=False)["step"] == 3
     assert resumed["transition_state"]["retention"] == latest["transition_state"]["retention"]
     with pytest.raises(ValueError, match="retention validation settings changed"):
-        trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "validation_steps": 2}, dimensions=3, conditional=True)
+        trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "validation_steps": 2})
 
 
 def test_retention_cannot_hide_a_forgotten_family_or_nonfinite_state():
@@ -236,7 +236,7 @@ def test_finetune_protects_initial_gains_and_keeps_original_and_resume_baselines
                   device="cpu", world_size=12, batch_size=2, iterations=2, rollout_steps=1,
                   persistence_steps=1, transition_source_steps=1, validation_steps=1,
                   validation_recovery_steps=1, validation_every=1, validation_fire_seeds=[71], family_style_seeds=[0])
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     latest = run / "checkpoints/latest.pt"
     payload = torch.load(latest, weights_only=False)
     families = 1 if kind == "tree_gene" else 4
@@ -254,12 +254,12 @@ def test_finetune_protects_initial_gains_and_keeps_original_and_resume_baselines
 
     with pytest.raises(ValueError, match="gene_focus_weights changed"):
         trainer.train({**config, "initialize_from_checkpoint": None, "resume": str(latest),
-                       "gene_focus_weights": {}}, dimensions=3, conditional=True)
+                       "gene_focus_weights": {}})
 
     # A resume must not remeasure .90 and quietly lower the floor to .85.
     neutral_values = iter(((.86, .94),))
     config.pop("initialize_from_checkpoint")
-    trainer.train({**config, "resume": str(latest), "iterations": 1}, dimensions=3, conditional=True)
+    trainer.train({**config, "resume": str(latest), "iterations": 1})
     resumed = torch.load(latest, weights_only=False)
     assert not resumed["validation"]["retention"]["eligible"]
     assert resumed["transition_state"]["retention"] == guard
@@ -296,7 +296,7 @@ def test_variation_rehearses_original_specialist_separately_from_new_styles(tmp_
                   device="cpu", world_size=12, batch_size=8, pool_size=16,
                   iterations=8, rollout_steps=1, persistence_steps=1, validation_steps=0,
                   family_style_seeds=[970806], fresh_fraction=.25)
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     payload = torch.load(run / "checkpoints/latest.pt", weights_only=False)
     replay = payload["transition_state"]["pools"]["neutral"]
     assert replay["style_seeds"].eq(42).all()
@@ -310,10 +310,32 @@ def test_variation_rehearses_original_specialist_separately_from_new_styles(tmp_
     # Resume visits mature bases as well as reseeded examples; it cannot shrink
     # the replay coverage to this new run's update budget or style list.
     config.pop("initialize_from_checkpoint")
-    resumed = trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1},
-                            dimensions=3, conditional=True)
+    resumed = trainer.train({**config, "resume": str(run / "checkpoints/latest.pt"), "iterations": 1})
     updated = torch.load(resumed / "checkpoints/latest.pt", weights_only=False)
     assert updated["transition_state"]["pools"]["neutral"]["ages"].max() == 4
+
+
+def test_variation_ablation_can_disable_dedicated_base_batches(tmp_path):
+    from morphovoxel.model_3d import NeuralCA3D
+
+    source = tmp_path / "specialist.pt"
+    save_checkpoint(source, NeuralCA3D(6, 4, 0, 1), step=8000, config={
+        "model_kind": "tree_specialist", "tree_genome": TreeGenome(family="weeping", style_seed=42).to_dict(),
+        "hidden_channels": 1, "hidden_layers": [4], "materials": 4, "fire_rate": 1.,
+    })
+    config = dict(run_name="no_rehearsal", runs_root=str(tmp_path), model_kind="tree_family",
+                  family_curriculum="variation", initialize_from_checkpoint=str(source),
+                  device="cpu", world_size=12, batch_size=8, pool_size=16, base_rehearsal=False,
+                  iterations=4, rollout_steps=1, persistence_steps=1, validation_steps=0,
+                  family_style_seeds=[970806])
+    run = trainer.train(config)
+    assert not pd.read_csv(run / "logs.csv").neutral_rehearsal_fraction.any()
+    with pytest.raises(ValueError, match="only supported for variation"):
+        trainer.train({**config, "run_name": "live", "family_curriculum": "gene_transition"})
+    voxels = trainer.train({**config, "run_name": "voxels", "counterfactual_loss_mode": "changed_voxels"})
+    assert (pd.read_csv(voxels / "logs.csv").counterfactual > 0).all()
+    with pytest.raises(ValueError, match="counterfactual_loss_mode"):
+        trainer.train({**config, "run_name": "bogus", "counterfactual_loss_mode": "bogus"})
 
 
 def test_legacy_variation_recovers_original_reference_and_handoffs_keep_it(tmp_path):
@@ -375,7 +397,7 @@ def test_legacy_resume_does_not_leave_an_unchecked_best_advertised(tmp_path, mon
     path = tmp_path / "legacy/checkpoints/best.pt"
     model = TreeFamilyNCA3D(6, 4, TreeGenome.model_size(), 1, 12)
     save_checkpoint(path, model, step=2, config=config, validation={"curriculum_stage": "variation"})
-    run = trainer.train({**config, "resume": str(path)}, dimensions=3, conditional=True)
+    run = trainer.train({**config, "resume": str(path)})
     assert not path.exists()
     preserved = list(path.parent.glob("best_before_retention_2_*.pt"))
     assert len(preserved) == 1 and torch.load(preserved[0], weights_only=False)["step"] == 2
@@ -402,7 +424,7 @@ def test_target_or_validation_upgrade_remeasures_retention_and_archives_stale_be
                   fire_rate=1, iterations=1, rollout_steps=1, persistence_steps=1,
                   validation_steps=1, validation_recovery_steps=1, validation_every=1,
                   validation_fire_seeds=[71], family_style_seeds=[0])
-    run = trainer.train(config, dimensions=3, conditional=True)
+    run = trainer.train(config)
     path = run / "checkpoints/latest.pt"
     payload = torch.load(path, weights_only=False)
     if upgrade == "targets":
@@ -421,7 +443,7 @@ def test_target_or_validation_upgrade_remeasures_retention_and_archives_stale_be
     torch.save(payload, path)
     torch.save(payload, run / "checkpoints/best.pt")
     calls.clear()
-    trainer.train({**config, "resume": str(path)}, dimensions=3, conditional=True)
+    trainer.train({**config, "resume": str(path)})
     updated = torch.load(path, weights_only=False)
     assert calls.count("neutral") == 2  # Original baseline and current retention.
     assert updated["step"] == 2

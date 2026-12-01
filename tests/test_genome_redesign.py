@@ -20,7 +20,7 @@ from morphovoxel.rollout import rollout
 from morphovoxel.state import StateLayout
 from morphovoxel.targets import make_tree_target
 from morphovoxel.training.family import sample_counterfactual_family_data
-from morphovoxel.training.losses import counterfactual_loss, morphology_loss
+from morphovoxel.training.losses import changed_voxel_loss, counterfactual_loss, morphology_loss
 from morphovoxel.training.state_pool import StatePool
 
 
@@ -242,6 +242,30 @@ def test_counterfactual_material_swaps_have_gradients_without_silhouette_changes
     assert counterfactual_loss(exact, target, layout, material) < 1e-6
     # Different labels in empty space carry no material supervision.
     assert counterfactual_loss(state, target * 0, layout, material) == 0
+
+
+def test_changed_voxel_ablation_matches_the_difference_loss_scale_but_scores_each_member():
+    layout = StateLayout(4, 1)
+    target = torch.zeros(2, 8, 8, 8)
+    target[1, 1, 1, 1] = 1
+    state = torch.zeros(2, layout.channels, 8, 8, 8, requires_grad=True)
+    loss = changed_voxel_loss(state, target, layout)
+    assert loss == counterfactual_loss(state, target, layout) == 1
+    loss.backward()
+    assert state.grad[1, 0, 1, 1, 1] < 0 and torch.count_nonzero(state.grad) == 1
+    # A shared offset gets the change right while both members are wrong.
+    shifted = torch.zeros(2, layout.channels, 8, 8, 8)
+    shifted[:, 0] = target + .5
+    assert counterfactual_loss(shifted, target, layout) == 0
+    assert changed_voxel_loss(shifted, target, layout) == 1
+    assert changed_voxel_loss(torch.zeros(2, layout.channels, 8, 8, 8), target * 0, layout) == 0
+    material = torch.ones_like(target, dtype=torch.long)
+    material[1, 0, 0, 0] = 3
+    full = torch.ones_like(target)
+    exact = torch.zeros(2, layout.channels, 8, 8, 8)
+    exact[:, 0] = full
+    exact[:, layout.material_slice].scatter_(1, material[:, None], 20.)
+    assert changed_voxel_loss(exact, full, layout, material) < 1e-6
 
 
 def test_rollout_reuses_each_fire_mask_within_a_pair():

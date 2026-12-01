@@ -1,4 +1,4 @@
-"""Fixed 16³ weeping-tree benchmark; independent of training loss/ranking."""
+"""Fixed 16³ single-tree benchmark for any family; independent of training loss/ranking."""
 from __future__ import annotations
 
 import hashlib
@@ -80,9 +80,8 @@ def evaluate(checkpoint: str | Path, *, device: str = "auto", confirmation: bool
     """Batched common random numbers; no gradients and no changes to weights."""
     path = Path(checkpoint)
     session = LabSession.from_run(path.parent.parent, requested_device=device, requested_checkpoint=path.name)
-    if (session.shape != (16, 16, 16) or session.model_kind != "tree_gene"
-            or session.active_tree_genome.family != "weeping"):
-        raise ValueError("autoresearch requires a 16³ weeping tree_gene checkpoint")
+    if session.shape != (16, 16, 16) or session.model_kind != "tree_gene":
+        raise ValueError("the benchmark requires a 16³ single-tree gene checkpoint")
     rows = []
     # Confirmation is a separate panel, never used to pick research winners.
     seeds = [381907, 912443] if confirmation else PROTOCOL["fire_seeds"]
@@ -142,7 +141,7 @@ def evaluate(checkpoint: str | Path, *, device: str = "auto", confirmation: bool
                                          late_drift=1 - threshold_iou(mask, early[index]) if step == 1024 else None))
                 print(f"BENCHMARK style={style} fire_seed={seed} completed", flush=True)
     summary = summarize(rows)
-    result = dict(protocol=PROTOCOL, checkpoint=str(path), sha256=session.checkpoint_sha256,
+    result = dict(protocol=PROTOCOL, family=session.active_tree_genome.family, checkpoint=str(path), sha256=session.checkpoint_sha256,
                   confirmation=confirmation, rows=rows, summary=summary, live=None, prototype_passed=False)
     if summary["fresh_passed"]:
         criteria = ValidationCriteria(min_steps=1024, state_limit=4., min_target_iou=.7,

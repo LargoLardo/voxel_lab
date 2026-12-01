@@ -218,7 +218,7 @@ def test_fixed_family_styles_reject_conflicting_limits_before_any_training(tmp_p
             **style, "family_curriculum": "transition", "model_kind": "tree_family",
             "runs_root": str(tmp_path), "device": "cpu", "world_size": 12,
             "batch_size": 2, "minimum_branch_voxels": 9, "minimum_leaf_voxels": 8,
-        }, dimensions=3, conditional=True)
+        })
     validate_family_styles(12, {"family_style_seeds": [0]}, 8, 8)
     validate_family_styles(12, style, 8, 8)
     validate_family_styles(16, style, 8, 8)
@@ -308,13 +308,13 @@ def test_tree_family_training_can_initialize_from_specialist_checkpoint(tmp_path
     save_checkpoint(checkpoint, specialist, config={"model_kind": "tree_specialist"})
     run = train({
         "run_name": "converted", "runs_root": str(tmp_path),
-        "model_kind": "tree_family", "dimensions": 3, "conditional": True,
+        "model_kind": "tree_family",
         "initialize_from_specialist": str(checkpoint), "device": "cpu",
         "world_size": 16, "batch_size": 2, "pool_size": 2,
         "materials": 4, "hidden_channels": 2, "model_width": 8,
         "fire_rate": 1.0, "iterations": 1, "rollout_steps": 1,
         "persistence_steps": 0, "validation_steps": 0,
-    }, dimensions=3, conditional=True)
+    })
     payload = torch.load(run / "checkpoints" / "latest.pt", map_location="cpu", weights_only=False)
     assert payload["metadata"]["model_kind"] == "tree_family"
 
@@ -336,7 +336,7 @@ def test_tree_family_initialization_rejects_a_non_tree_specialist(tmp_path):
             "materials": 4, "hidden_channels": 2, "model_width": 8,
             "fire_rate": 1.0, "iterations": 1, "rollout_steps": 1,
             "persistence_steps": 0, "validation_steps": 0,
-        }, dimensions=3, conditional=True)
+        })
 
 
 def test_phase_two_samples_progress_from_neutral_to_single_genes_to_combinations():
@@ -425,7 +425,7 @@ def test_transition_training_keeps_pool_states_aligned_with_their_genomes(tmp_pa
         "transition_source_steps": 2, "rollout_steps": 1, "persistence_steps": 1,
         "validation_steps": 0, "family_style_seeds": [0],
     }
-    run = train(config, dimensions=3, conditional=True)
+    run = train(config)
     warmup, switched, persistence = calls[:3]
     assert not warmup[0] and warmup[1] == 2
     assert switched[0] and persistence[0]
@@ -453,7 +453,7 @@ def test_transition_training_keeps_pool_states_aligned_with_their_genomes(tmp_pa
     # still backpropagates from the original genome with no transition warmup.
     calls.clear()
     monkeypatch.setattr(trainer.random, "random", lambda: 0)
-    resumed = train({**config, "run_name": "resumed", "resume": str(run / "checkpoints/latest.pt")}, dimensions=3, conditional=True)
+    resumed = train({**config, "run_name": "resumed", "resume": str(run / "checkpoints/latest.pt")})
     assert torch.load(resumed / "checkpoints/latest.pt", map_location="cpu", weights_only=False)["step"] == 2
     assert calls[0][0] and calls[0][1] == 1
 
@@ -484,7 +484,7 @@ def test_phase_two_checkpoint_handoffs_and_full_curriculum_validation(tmp_path, 
             **config, "run_name": f"from_{source.parent.name}_{mode}", "family_curriculum": mode,
             "transition_source_steps": 2,
             "initialize_from_checkpoint": str(source),
-        }, dimensions=3, conditional=True)
+        })
         source = run / "checkpoints" / "latest.pt"
         payload = torch.load(source, map_location="cpu", weights_only=False)
         assert payload["metadata"]["model_kind"] == "tree_family"
@@ -525,7 +525,7 @@ def test_phase_two_checkpoint_handoffs_and_full_curriculum_validation(tmp_path, 
     resumed = train({
         **config, "run_name": "resumed_full", "family_curriculum": "full", "iterations": 1,
         "resume": str(source), "validation_steps": 0,
-    }, dimensions=3, conditional=True)
+    })
     assert set(pd.read_csv(resumed / "logs.csv").curriculum_stage) == {"variation"}
 
 
@@ -537,7 +537,7 @@ def test_resuming_old_targets_rebuilds_pool_without_resetting_optimizer(tmp_path
         "hidden_channels": 1, "model_width": 4, "fire_rate": 1,
         "iterations": 1, "rollout_steps": 1, "validation_steps": 0,
     }
-    original = train({**config, "run_name": "original"}, dimensions=3, conditional=True)
+    original = train({**config, "run_name": "original"})
     source = original / "checkpoints" / "latest.pt"
     payload = torch.load(source, map_location="cpu", weights_only=False)
     payload["metadata"]["target_generator_version"] = target_version
@@ -549,7 +549,7 @@ def test_resuming_old_targets_rebuilds_pool_without_resetting_optimizer(tmp_path
         **config, "run_name": "resumed", "resume": str(source),
         "target_generator": {"name": "procedural_tree", "version": 3},
         "target_generator_version": 3, "reset_pool_on_resume": False,
-    }, dimensions=3, conditional=True)
+    })
     result = torch.load(resumed / "checkpoints" / "latest.pt", map_location="cpu", weights_only=False)
     assert result["step"] == 2
     assert {int(value["step"]) for value in result["optimizer"]["state"].values()} == {2}

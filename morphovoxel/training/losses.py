@@ -231,5 +231,34 @@ def counterfactual_loss(
     return loss
 
 
+def changed_voxel_loss(
+    state: torch.Tensor, occupancy_target: torch.Tensor, layout: StateLayout,
+    material_target: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Ablation of counterfactual_loss: same voxels, normalization and scale, scored per example.
+
+    Each pair member is compared with its own target on the voxels where the pair's
+    targets differ; the two outputs are never compared with each other.
+    """
+    if len(state) < 2 or len(state) % 2 or len(occupancy_target) != len(state):
+        raise ValueError("changed-voxel loss requires adjacent even-sized pairs")
+    occupancy = state[:, layout.occupancy]
+    target = occupancy_target.to(occupancy)
+    changed = ((target[1::2] - target[0::2]).abs() > 1e-6).repeat_interleave(2, 0).flatten(1)
+    errors = (occupancy - target).abs().flatten(1)
+    # Summing both members gives each voxel the same gradient scale as the difference loss.
+    loss = ((errors * changed).sum(1) / changed.sum(1).clamp_min(1)).view(-1, 2).sum(1).mean()
+    if material_target is not None:
+        if material_target.shape != occupancy_target.shape:
+            raise ValueError("changed-voxel material targets must match occupancy targets")
+        labels = material_target.to(device=state.device, dtype=torch.long)
+        swapped = ((target[::2] > .5) & (target[1::2] > .5) & (labels[::2] != labels[1::2]))
+        swapped = swapped.repeat_interleave(2, 0).flatten(1)
+        own = state[:, layout.material_slice].softmax(1).gather(1, labels[:, None]).squeeze(1)
+        errors = (own - 1).abs().flatten(1)
+        loss = loss + .5 * ((errors * swapped).sum(1) / swapped.sum(1).clamp_min(1)).view(-1, 2).sum(1).mean()
+    return loss
+
+
 def stability_loss(state: torch.Tensor, continued_state: torch.Tensor) -> torch.Tensor:
     return (state[:, :1] - continued_state[:, :1]).square().mean()

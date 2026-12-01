@@ -1,4 +1,4 @@
-"""Compact shared trainer for all growth phases."""
+"""Shared trainer for tree specialists, single-tree gene models, and tree families."""
 from __future__ import annotations
 
 import json
@@ -14,20 +14,18 @@ import torch
 from ..checkpointing import CHECKPOINT_FORMAT_VERSION, convert_specialist_to_family, initialize_tree_family, load_checkpoint, save_checkpoint
 from ..config import save_config
 from ..environment import ENVIRONMENT_CHANNELS, ENVIRONMENT_SCHEMA_VERSION, EnvironmentSpec, environment_context_batch
-from ..genomes import FAMILY_GENE_NAMES, ENVIRONMENT_GENE_NAMES, MORPHOLOGIES, TREE_FAMILIES, TREE_GENE_SPECS, TREE_GENOME_VERSION, TreeGenome, one_hot_genomes, tree_genome_tensor
-from ..metrics import morphology_metrics, threshold_iou
-from ..model_2d import NeuralCA2D
+from ..genomes import FAMILY_GENE_NAMES, ENVIRONMENT_GENE_NAMES, TREE_FAMILIES, TREE_GENE_SPECS, TREE_GENOME_VERSION, TreeGenome, tree_genome_tensor
+from ..metrics import morphology_metrics
 from ..model_3d import NeuralCA3D, TreeFamilyNCA3D
-from ..random_utils import fork_rng, resolve_device, seed_everything
+from ..random_utils import resolve_device, seed_everything
 from ..rollout import rollout
 from ..seeding import seed_state
 from ..state import StateLayout
-from ..targets import make_target_2d, make_target_3d, make_tree_target
+from ..targets import make_tree_target
 from ..targets.targets_3d import TREE_TARGET_VERSION
-from ..targets.morphology_library import save_target
 from ..utils import create_run_directory, metadata, steps_per_second, write_json, write_live_preview
 from ..validation import VALIDATION_SCHEMA_VERSION, ValidationCase, ValidationCriteria, build_candidate_panel, build_gene_response_panel, build_gene_transition_panel, build_transition_panel, build_validation_panel, validate_panel, validate_gene_transition_sessions
-from .losses import _distance_field, counterfactual_loss, morphology_loss, prepare_morphology_targets, seed_stability_loss
+from .losses import _distance_field, changed_voxel_loss, counterfactual_loss, morphology_loss, prepare_morphology_targets, seed_stability_loss
 from .family import curriculum_sampling_options, curriculum_values, family_style_seeds, gene_focus_weights, gene_condition_schedule, sample_counterfactual_family_data, sample_transition_destinations, validate_family_styles
 from .state_pool import StatePool
 from .transition import base_reference, family_pool, replay_recipe, replay_sampling_options, retention_panel, retention_metrics, retention_failures, inherit_retention, transition_rank
@@ -64,14 +62,6 @@ def _restore_rng_state(payload: dict | None) -> None:
         torch.cuda.set_rng_state_all([_rng_byte_tensor(state) for state in cuda_states])
     if payload.get("mps") is not None and torch.backends.mps.is_available():
         torch.mps.set_rng_state(_rng_byte_tensor(payload["mps"]))
-
-
-def _targets(dimensions: int, labels: torch.Tensor, size: int, seed: int, conditional: bool, device, target_kind: str | None = None):
-    names_2d = ("branching", "radial", "elongated", "asymmetric")
-    names = MORPHOLOGIES if dimensions == 3 else names_2d
-    maker = make_target_3d if dimensions == 3 else make_target_2d
-    occupancy, materials = zip(*(maker(names[int(label)] if conditional else (target_kind or names[0]), size, seed) for label in labels))
-    return torch.as_tensor(np.stack(occupancy), device=device), torch.as_tensor(np.stack(materials), device=device, dtype=torch.long)
 
 
 def _step_range(value, default: tuple[int, int]) -> tuple[int, int]:
@@ -140,7 +130,6 @@ def _training_horizons(
 def _guard_tree_family_cuda_memory(
     *,
     device: torch.device,
-    dimensions: int,
     world_size: int,
     batch_size: int,
     rollout_maximum: int,
@@ -148,7 +137,7 @@ def _guard_tree_family_cuda_memory(
     differentiable_step_limit: int | None,
 ) -> None:
     """Reject a known-unworkable 32³ family setup before CUDA runs out of memory."""
-    if device.type != "cuda" or dimensions != 3:
+    if device.type != "cuda":
         return
     total_memory = torch.cuda.get_device_properties(device).total_memory
     if total_memory > 8 * 1024**3:
@@ -283,57 +272,7 @@ def _keep_viable_damage(original: torch.Tensor, damaged: torch.Tensor, *, paired
     return torch.where(living.view(-1, *([1] * (damaged.ndim - 1))), damaged, original)
 
 
-@torch.no_grad()
-def _validate_persistence(
-    model,
-    *,
-    dimensions: int,
-    conditional: bool,
-    size: int,
-    layout: StateLayout,
-    device: torch.device,
-    target_seed: int,
-    validation_seed: int,
-    total_steps: int,
-    start_step: int,
-    interval: int,
-    target_kind: str | None = None,
-) -> tuple[float, dict[str, float]]:
-    """Return the lowest late-horizon IoU for every genome and across genomes."""
-    count = len(MORPHOLOGIES) if conditional else 1
-    labels = torch.arange(count, device=device) if conditional else torch.zeros(1, dtype=torch.long, device=device)
-    genomes = one_hot_genomes(labels) if conditional else None
-    targets, _ = _targets(dimensions, labels, size, target_seed, conditional, device, target_kind)
-    names = MORPHOLOGIES if conditional else (target_kind or ("branching" if dimensions == 2 else MORPHOLOGIES[0]),)
-    scores = {name: 1.0 for name in names}
-    start_step = min(total_steps, max(1, start_step))
-    interval = max(1, interval)
-    checkpoints = list(range(start_step, total_steps + 1, interval))
-    if not checkpoints or checkpoints[-1] != total_steps:
-        checkpoints.append(total_steps)
-    was_training = model.training
-    model.eval()
-    try:
-        with fork_rng(device):
-            torch.manual_seed(validation_seed)
-            if device.type == "cuda":
-                torch.cuda.manual_seed_all(validation_seed)
-            state = seed_state(count, size, layout, dimensions=dimensions, device=device)
-            elapsed = 0
-            for checkpoint in checkpoints:
-                state, _ = rollout(model, state, checkpoint - elapsed, genomes)
-                elapsed = checkpoint
-                if not bool(torch.isfinite(state).all()):
-                    scores = {name: 0.0 for name in names}
-                    break
-                for index, name in enumerate(names):
-                    scores[name] = min(scores[name], threshold_iou(state[index, layout.occupancy], targets[index]))
-    finally:
-        model.train(was_training)
-    return min(scores.values()), scores
-
-
-def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
+def train(config: dict) -> Path:
     """Train an NCA and persist a reproducible, visualizable run."""
     config = dict(config)
     seed = int(config.get("seed", 0))
@@ -341,10 +280,9 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     seed_everything(seed, deterministic=device.type != "mps")
     if device.type == "mps":
         LOGGER.info("Using Apple Metal (MPS): training is seeded, but GPU operations are not guaranteed deterministic.")
-    default_kind = "legacy_conditional" if conditional else "specialist"
-    model_kind = str(config.get("model_kind", default_kind))
-    if model_kind not in {"specialist", "tree_specialist", "legacy_conditional", "tree_family", "tree_gene"}:
-        raise ValueError("model_kind must be specialist, tree_specialist, legacy_conditional, tree_family, or tree_gene")
+    model_kind = str(config.get("model_kind", ""))
+    if model_kind not in {"tree_specialist", "tree_family", "tree_gene"}:
+        raise ValueError("model_kind must be tree_specialist, tree_family, or tree_gene")
     if model_kind == "tree_gene":
         config.setdefault("family_curriculum", "variation")
     source_path = config.get("resume") or config.get("initialize_from_checkpoint") or config.get("initialize_from_specialist")
@@ -363,7 +301,6 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             raise ValueError("gene curricula require a tree specialist or genome-conditioned tree checkpoint")
         # The curriculum follows the input checkpoint, not a separate preset.
         model_kind = "tree_family" if source_kind == "tree_family" else "tree_gene"
-        config["conditional"] = True
         if model_kind == "tree_gene":
             source_genome = TreeGenome.from_dict(source_config.get("tree_genome", {}))
             requested = TreeGenome.from_dict(config.get("tree_genome", source_genome.to_dict()))
@@ -379,7 +316,6 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     tree_gene = model_kind == "tree_gene"
     tree_conditioned = model_kind in {"tree_family", "tree_gene"}
     if tree_gene:
-        config["conditional"] = True
         if not gene_curriculum:
             raise ValueError("single-tree gene training supports variation or gene_transition only")
     tree_specialist = model_kind == "tree_specialist"
@@ -392,17 +328,12 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         family_style_seeds(config)
         config["train_light_tropism"] = False
     train_light_tropism = bool(config.get("train_light_tropism", False)) if tree_conditioned else False
-    if (tree_conditioned or tree_specialist) and dimensions != 3:
-        raise ValueError("tree models require three dimensions")
-    if model_kind == "legacy_conditional" and not conditional:
-        raise ValueError("legacy_conditional requires conditional training")
     config["model_kind"] = model_kind
-    if tree_conditioned or tree_specialist:
-        config.setdefault("genome_schema_version", TREE_GENOME_VERSION)
-        config.setdefault("environment_schema_version", ENVIRONMENT_SCHEMA_VERSION)
-        config["target_generator"] = {"name": "procedural_tree", "version": TREE_TARGET_VERSION}
-        config["target_generator_version"] = TREE_TARGET_VERSION
-        config["tree_validation_version"] = VALIDATION_SCHEMA_VERSION
+    config.setdefault("genome_schema_version", TREE_GENOME_VERSION)
+    config.setdefault("environment_schema_version", ENVIRONMENT_SCHEMA_VERSION)
+    config["target_generator"] = {"name": "procedural_tree", "version": TREE_TARGET_VERSION}
+    config["target_generator_version"] = TREE_TARGET_VERSION
+    config["tree_validation_version"] = VALIDATION_SCHEMA_VERSION
     if tree_conditioned:
         config.setdefault(
             "training_genome_ranges",
@@ -418,7 +349,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             "fire_seeds": config.get("validation_fire_seeds", [seed + 100_000, seed + 100_001]),
             "steps": int(config.get("validation_steps", 256)),
         })
-    tree_default, environment_default = _tree_settings(config) if tree_conditioned or tree_specialist else (None, None)
+    tree_default, environment_default = _tree_settings(config)
     trained_families = (tree_default.family,) if tree_gene else TREE_FAMILIES
     if tree_gene:
         config["tree_genome"] = tree_default.to_dict()
@@ -427,10 +358,9 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             "training_genome_ranges",
             {spec.name: [tree_default.value(spec.name), tree_default.value(spec.name)] for spec in TREE_GENE_SPECS},
         )
-    size, batch = int(config.get("world_size", 32 if dimensions == 2 else 16)), int(config.get("batch_size", 2 if dimensions == 2 else 1))
-    classes = 4 if dimensions == 3 else 3
-    layout = StateLayout(materials=int(config.get("materials", classes)), hidden=int(config.get("hidden_channels", 8)))
-    genome_size = TreeGenome.model_size() if tree_conditioned else len(MORPHOLOGIES) if conditional else 0
+    size, batch = int(config.get("world_size", 16)), int(config.get("batch_size", 1))
+    layout = StateLayout(materials=int(config.get("materials", 4)), hidden=int(config.get("hidden_channels", 8)))
+    genome_size = TreeGenome.model_size() if tree_conditioned else 0
     context_channels = len(ENVIRONMENT_CHANNELS) if bool(config.get("environment_conditioning", tree_conditioned)) else 0
     if model_kind == "tree_family":
         model = TreeFamilyNCA3D(
@@ -439,8 +369,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             hidden_layers=config.get("hidden_layers"),
         ).to(device)
     else:
-        model_class = NeuralCA3D if dimensions == 3 else NeuralCA2D
-        model = model_class(
+        model = NeuralCA3D(
             layout.channels, int(config.get("model_width", 32)), genome_size,
             float(config.get("fire_rate", 0.5)), context_channels,
             hidden_layers=config.get("hidden_layers"),
@@ -495,9 +424,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         if focus_weights != (restored.get("config") or {}).get("gene_focus_weights", {}):
             raise ValueError("gene_focus_weights changed; use initialize_from_checkpoint for a fresh pool and optimizer")
         _restore_rng_state(restored.get("rng"))
-        validation_changed = ((tree_conditioned or tree_specialist)
-                              and (restored.get("config") or {}).get("tree_validation_version") != VALIDATION_SCHEMA_VERSION)
-        if (tree_conditioned or tree_specialist) and restored["metadata"]["target_generator_version"] != TREE_TARGET_VERSION:
+        validation_changed = (restored.get("config") or {}).get("tree_validation_version") != VALIDATION_SCHEMA_VERSION
+        if restored["metadata"]["target_generator_version"] != TREE_TARGET_VERSION:
             targets_changed = True
             config["reset_pool_on_resume"] = True
             LOGGER.info("Rebuilding pools and validation baselines for corrected tree targets; keeping model and optimizer state")
@@ -514,6 +442,17 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         curriculum_values(start - curriculum_start, curriculum_iterations, config)
     transition_training = config.get("family_curriculum") in {"transition", "gene_transition"}
     rehearsal_training = transition_training or config.get("family_curriculum") in {"variation", "full"}
+    # Dedicated original-base batches (one in four) during variation; off only for ablations.
+    base_rehearsal = config.get("base_rehearsal", True)
+    if not isinstance(base_rehearsal, bool):
+        raise ValueError("base_rehearsal must be true or false")
+    if not base_rehearsal and transition_training:
+        raise ValueError("base_rehearsal: false is only supported for variation curricula")
+    # "changed_voxels" is an ablation: same voxel weighting, no comparison between pair members.
+    pair_loss = {"difference": counterfactual_loss, "changed_voxels": changed_voxel_loss}.get(
+        config.get("counterfactual_loss_mode", "difference"))
+    if pair_loss is None:
+        raise ValueError("counterfactual_loss_mode must be difference or changed_voxels")
     transition_state = None
     transition_source_steps = config.get("transition_source_steps", 128)
     if rehearsal_training:
@@ -562,7 +501,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                     recipe.pop(key, None)
             recipe["neutral_style_seeds"] = original_recipe.get("neutral_style_seeds", original_recipe["style_seeds"])
     run = create_run_directory(
-        str(config.get("run_name", f"phase{dimensions}d")), config.get("runs_root", "runs"), resume=config.get("resume"),
+        str(config.get("run_name", model_kind)), config.get("runs_root", "runs"), resume=config.get("resume"),
     )
     save_config(config, run / "config.yaml")
     run_metadata, started = metadata(seed, model, device), time.perf_counter()
@@ -570,9 +509,9 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         "model_kind": model_kind,
         "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
         "checkpoint_format_version": CHECKPOINT_FORMAT_VERSION,
-        "genome_schema_version": TREE_GENOME_VERSION if tree_conditioned or tree_specialist else (1 if conditional else 0),
-        "environment_schema_version": ENVIRONMENT_SCHEMA_VERSION if tree_conditioned or tree_specialist or context_channels else 0,
-        "target_generator_version": TREE_TARGET_VERSION if tree_conditioned or tree_specialist else 0,
+        "genome_schema_version": TREE_GENOME_VERSION,
+        "environment_schema_version": ENVIRONMENT_SCHEMA_VERSION,
+        "target_generator_version": TREE_TARGET_VERSION,
         "genome_size": genome_size,
         "context_channels": context_channels,
     })
@@ -585,7 +524,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 saved = pd.read_csv(path)
                 rows.extend(saved[saved["step"] <= start].to_dict("records"))
     accumulation_steps = _gradient_accumulation_steps(config)
-    minimum, maximum = _step_range(config.get("rollout_steps"), (16, 32) if dimensions == 2 else (8, 16))
+    minimum, maximum = _step_range(config.get("rollout_steps"), (8, 16))
     persistence_value = config.get("persistence_steps", config.get("stability_steps", 0))
     persistence_minimum, persistence_maximum = _step_range(persistence_value, (0, 0))
     configured_horizon_limit = config.get("differentiable_step_limit")
@@ -594,14 +533,12 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     differentiable_step_limit = None if configured_horizon_limit is None else int(configured_horizon_limit)
     if tree_conditioned:
         _guard_tree_family_cuda_memory(
-            device=device, dimensions=dimensions, world_size=size, batch_size=batch,
+            device=device, world_size=size, batch_size=batch,
             rollout_maximum=maximum, persistence_maximum=persistence_maximum,
             differentiable_step_limit=differentiable_step_limit,
         )
-    validation_steps = int(config.get("validation_steps", 256 if conditional else 0))
+    validation_steps = int(config.get("validation_steps", 256 if tree_conditioned else 0))
     validation_every = max(1, int(config.get("validation_every", max(1, iterations))))
-    validation_start = int(config.get("validation_start", max(maximum, validation_steps // 4)))
-    validation_interval = int(config.get("validation_interval", 32))
     state_limit = float(config.get("state_limit", 4.0))
     seed_stability_weight = float(config.get("seed_stability_weight", 0.))
     seed_stability_steps = config.get("seed_stability_steps", 4)
@@ -614,10 +551,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     live_preview = bool(config.get("live_preview", False))
     preview_image = None
     if live_preview:
-        if dimensions == 2:
-            from ..rendering_2d import occupancy_image as preview_image
-        else:
-            from ..rendering_3d import projection as preview_image
+        from ..rendering_3d import projection as preview_image
     pool = None
     configured_pool_size = int(config.get("pool_size", 0))
     if tree_conditioned:
@@ -626,9 +560,6 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         if phase_two:
             # Keep every family/gene condition represented even with a small batch.
             pool_size = max(pool_size, 2 * len(trained_families) * len(FAMILY_GENE_NAMES))
-    elif conditional:
-        requested_pool_size = configured_pool_size or max(batch, len(MORPHOLOGIES) * 4)
-        pool_size = max(requested_pool_size, batch, len(MORPHOLOGIES))
     else:
         pool_size = max(configured_pool_size, batch) if configured_pool_size else 0
     active_gene_names = FAMILY_GENE_NAMES + ENVIRONMENT_GENE_NAMES if train_light_tropism else FAMILY_GENE_NAMES
@@ -665,10 +596,9 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         )
         initialized_pool = family_pool(family, size, layout, config, seed)
     elif pool_size and initialize_pool:
-        pool_labels = torch.arange(pool_size) % (len(MORPHOLOGIES) if conditional else 1)
-        pool_genomes = one_hot_genomes(pool_labels) if conditional else pool_labels[:, None].float()
-        pool_states = seed_state(pool_size, size, layout, dimensions=dimensions, device="cpu")
-        initialized_pool = StatePool(pool_states, pool_genomes)
+        # Specialist pools store a placeholder genome column; the model takes no genome.
+        pool_states = seed_state(pool_size, size, layout, dimensions=3, device="cpu")
+        initialized_pool = StatePool(pool_states, torch.zeros(pool_size, 1))
     if initialized_pool is not None:
         if pool is None:
             pool = initialized_pool
@@ -733,10 +663,8 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         old_settings = {key: value for key, value in (incumbent.get("config") or {}).items() if key not in run_options}
         new_settings = {key: value for key, value in config.items() if key not in run_options}
         old_validation = incumbent.get("validation") or {}
-        old_targets = ((tree_conditioned or tree_specialist)
-                       and incumbent["metadata"]["target_generator_version"] != TREE_TARGET_VERSION)
-        old_protocol = ((tree_conditioned or tree_specialist)
-                        and (incumbent.get("config") or {}).get("tree_validation_version") != VALIDATION_SCHEMA_VERSION)
+        old_targets = incumbent["metadata"]["target_generator_version"] != TREE_TARGET_VERSION
+        old_protocol = (incumbent.get("config") or {}).get("tree_validation_version") != VALIDATION_SCHEMA_VERSION
         old_live_checks = config.get("family_curriculum") == "gene_transition" and (
             any((incumbent.get("config") or {}).get(key) != config[key] for key in live_check_keys)
             or not (old_validation.get("live_transition") or {}).get("accepted", False))
@@ -850,7 +778,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         if transition_training:
             choice = random.random()
             batch_kind = "neutral" if choice < .25 else "variation" if choice < .5 else "transition"
-        elif rehearsal_active and micro_step % 4 == 0:
+        elif rehearsal_active and base_rehearsal and micro_step % 4 == 0:
             batch_kind = "neutral"
         transition_batch = transition_training and batch_kind == "transition"
         # Gene edits share a pool with holds: continue the edited state before
@@ -885,13 +813,9 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 target = pool_batch.target_occupancy
                 material = pool_batch.target_materials
                 context = pool_batch.environments if context_channels else None
-            elif tree_specialist:
+            else:
                 genomes = None
                 target, material, context = specialist_target, specialist_material, specialist_context
-            else:
-                genomes = pool_batch.genomes if conditional else None
-                labels = genomes.argmax(1) if conditional else torch.zeros(batch, dtype=torch.long, device=device)
-                target, material = _targets(dimensions, labels, size, seed, conditional, device, config.get("target_kind"))
             fresh_fraction = max(0.0, min(1.0, float(config.get("fresh_fraction", 0.25))))
             if transition_batch and current_stage == "gene_transition":
                 fresh_fraction = float(config.get("transition_fresh_fraction", .0625))
@@ -915,13 +839,13 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 fresh = int(expected_fresh) + int(random.random() < expected_fresh % 1)
                 reseed, damage = _pool_actions(
                     state, target, pool_batch.ages, fresh,
-                    float(config.get("damage_probability", 0)) if dimensions == 3 else 0.0,
+                    float(config.get("damage_probability", 0)),
                     int(config.get("damage_min_age", maximum)),
                 )
             if len(reseed):
                 fresh_count = len(reseed) // 2 if tree_conditioned else len(reseed)
                 fresh_states = seed_state(
-                    fresh_count, size, layout, dimensions=dimensions,
+                    fresh_count, size, layout, dimensions=3,
                     seed_size=int(config.get("seed_size", 1)), noise=float(config.get("seed_noise", 0)),
                     random_seed=seed + micro_step, device=device,
                 )
@@ -975,16 +899,11 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                     )
                     state[indices] = _keep_viable_damage(original, damaged, paired=tree_conditioned)
         else:
-            state = seed_state(batch, size, layout, dimensions=dimensions, seed_size=int(config.get("seed_size", 1)), noise=float(config.get("seed_noise", 0)), random_seed=seed + micro_step, device=device)
+            state = seed_state(batch, size, layout, dimensions=3, seed_size=int(config.get("seed_size", 1)), noise=float(config.get("seed_noise", 0)), random_seed=seed + micro_step, device=device)
             if tree_conditioned:
                 raise RuntimeError("tree-family training requires its paired state pool")
-            if tree_specialist:
-                genomes = None
-                target, material, context = specialist_target, specialist_material, specialist_context
-            else:
-                labels = torch.arange(micro_step * batch, (micro_step + 1) * batch, device=device) % (len(MORPHOLOGIES) if conditional else 1)
-                genomes = one_hot_genomes(labels) if conditional else None
-                target, material = _targets(dimensions, labels, size, seed, conditional, device, config.get("target_kind"))
+            genomes = None
+            target, material, context = specialist_target, specialist_material, specialist_context
         steps, persistence_steps = _training_horizons(
             (minimum, maximum), (persistence_minimum, persistence_maximum), differentiable_step_limit,
         )
@@ -1040,7 +959,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             prepared_targets=prepared_targets,
         )
         if tree_conditioned and not basic_batch:
-            components["counterfactual"] = counterfactual_loss(final_state, target, layout, material)
+            components["counterfactual"] = pair_loss(final_state, target, layout, material)
             loss = loss + float(config.get("counterfactual_weight", 1.0)) * components["counterfactual"]
         committed_state = final_state
         if persistence_steps:
@@ -1055,7 +974,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             components.update({f"persistence_{name}": value for name, value in persistence_components.items()})
             loss = loss + float(config.get("persistence_weight", 1.0)) * persistence_loss
             if tree_conditioned and not basic_batch:
-                persistence_counterfactual = counterfactual_loss(committed_state, target, layout, material)
+                persistence_counterfactual = pair_loss(committed_state, target, layout, material)
                 components["persistence_counterfactual"] = persistence_counterfactual
                 loss = loss + float(config.get("persistence_weight", 1.0)) * float(
                     config.get("counterfactual_weight", 1.0)
@@ -1065,7 +984,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             # of pool age and cheap. No early target-shape supervision or pool writes.
             count = 2 if paired_rollout else 1
             fresh = seed_state(
-                1, size, layout, dimensions=dimensions, seed_size=int(config.get("seed_size", 1)),
+                1, size, layout, dimensions=3, seed_size=int(config.get("seed_size", 1)),
                 noise=float(config.get("seed_noise", 0)), random_seed=seed + micro_step, device=device,
             ).repeat_interleave(count, 0)
             components["seed_stability"] = seed_stability_loss(
@@ -1131,161 +1050,132 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
             save_checkpoint(
                 run / "checkpoints" / "latest.pt", model, optimizer, step=step + 1,
                 scheduler=scheduler, config=config, pool=pool, transition_state=transition_state,
-                genomes=({"schema_version": TREE_GENOME_VERSION, "default": tree_default.to_dict()} if tree_conditioned else list(MORPHOLOGIES) if conditional else None),
+                genomes=({"schema_version": TREE_GENOME_VERSION, "default": tree_default.to_dict()} if tree_conditioned else None),
             )
         basics_complete = current_stage == "basics" and (
             step + 1 == start + iterations or curriculum_values(step + 1 - curriculum_start, curriculum_iterations, config)["curriculum_stage"] != "basics"
         )
         should_validate = validation_steps > 0 and ((step + 1) % validation_every == 0 or step + 1 == start + iterations or basics_complete)
         if should_validate:
-            detailed_validation_rows: list[dict[str, object]] | None = None
-            if tree_conditioned or tree_specialist:
-                fire_seeds = tuple(map(int, config.get("validation_fire_seeds", [seed + 100_000, seed + 100_001])))
-                environment_values = config.get("validation_environment_specs")
-                environments = (
-                    tuple(EnvironmentSpec.from_dict(value) for value in environment_values)
-                    if environment_values is not None else
-                    ((environment_default,) if tree_specialist else None)
+            fire_seeds = tuple(map(int, config.get("validation_fire_seeds", [seed + 100_000, seed + 100_001])))
+            environment_values = config.get("validation_environment_specs")
+            environments = (
+                tuple(EnvironmentSpec.from_dict(value) for value in environment_values)
+                if environment_values is not None else
+                ((environment_default,) if tree_specialist else None)
+            )
+            if not context_channels:
+                environments = (environment_default,)
+            if phase_two:
+                environments = (EnvironmentSpec(),)
+            if current_stage in {"transition", "gene_transition"}:
+                panel_builder = build_gene_transition_panel if current_stage == "gene_transition" else build_transition_panel
+                panel = panel_builder(
+                    style_seeds=family_style_seeds(config), fire_seeds=fire_seeds,
+                    source_steps=transition_source_steps,
                 )
-                if not context_channels:
-                    environments = (environment_default,)
+            elif current_stage == "basics":
+                panel = tuple(
+                    ValidationCase(
+                        f"basic-{family}-s{style}-f{fire_seed}", "basic_family",
+                        TreeGenome(family=family, style_seed=style), EnvironmentSpec(), fire_seed,
+                    )
+                    for family in TREE_FAMILIES
+                    for style in family_style_seeds(config)
+                    for fire_seed in fire_seeds
+                )
+            elif tree_specialist:
+                panel = build_candidate_panel(
+                    tree_default, seed=int(config.get("validation_seed", seed + 100_000)),
+                    fire_seeds=fire_seeds, environments=environments,
+                )
+            else:
+                archived_values = config.get("validation_archived_genomes", [])
+                panel = build_validation_panel(
+                    seed=int(config.get("validation_seed", seed + 100_000)),
+                    boundary_genes=config.get("validation_boundary_genes", ["height", "canopy_spread"]),
+                    random_count=int(config.get("validation_random_count", 2)),
+                    interpolation_steps=int(config.get("validation_interpolation_steps", 2)),
+                    mutation_count=int(config.get("validation_mutation_count", 2)),
+                    mutation_strength=float(config.get("validation_mutation_strength", 0.15)),
+                    archived=tuple(TreeGenome.from_dict(value) for value in archived_values),
+                    fire_seeds=fire_seeds, environments=environments,
+                )
                 if phase_two:
-                    environments = (EnvironmentSpec(),)
-                if current_stage in {"transition", "gene_transition"}:
-                    panel_builder = build_gene_transition_panel if current_stage == "gene_transition" else build_transition_panel
-                    panel = panel_builder(
-                        style_seeds=family_style_seeds(config), fire_seeds=fire_seeds,
-                        source_steps=transition_source_steps,
-                    )
-                elif current_stage == "basics":
                     panel = tuple(
-                        ValidationCase(
-                            f"basic-{family}-s{style}-f{fire_seed}", "basic_family",
-                            TreeGenome(family=family, style_seed=style), EnvironmentSpec(), fire_seed,
-                        )
-                        for family in TREE_FAMILIES
-                        for style in family_style_seeds(config)
-                        for fire_seed in fire_seeds
+                        ValidationCase(case.case_id, case.category, case.genome.with_values({"light_tropism": 0.0}), case.environment, case.fire_seed)
+                        for case in panel
                     )
-                elif tree_specialist:
-                    panel = build_candidate_panel(
-                        tree_default, seed=int(config.get("validation_seed", seed + 100_000)),
-                        fire_seeds=fire_seeds, environments=environments,
-                    )
-                else:
-                    archived_values = config.get("validation_archived_genomes", [])
-                    panel = build_validation_panel(
-                        seed=int(config.get("validation_seed", seed + 100_000)),
-                        boundary_genes=config.get("validation_boundary_genes", ["height", "canopy_spread"]),
-                        random_count=int(config.get("validation_random_count", 2)),
-                        interpolation_steps=int(config.get("validation_interpolation_steps", 2)),
-                        mutation_count=int(config.get("validation_mutation_count", 2)),
-                        mutation_strength=float(config.get("validation_mutation_strength", 0.15)),
-                        archived=tuple(TreeGenome.from_dict(value) for value in archived_values),
-                        fire_seeds=fire_seeds, environments=environments,
-                    )
-                    if phase_two:
-                        panel = tuple(
-                            ValidationCase(case.case_id, case.category, case.genome.with_values({"light_tropism": 0.0}), case.environment, case.fire_seed)
-                            for case in panel
-                        )
-                if tree_gene:
-                    panel = tuple(case for case in panel if case.genome.family == tree_default.family)
-                if phase_two and current_stage == "variation":
-                    panel += tuple(case for case in build_gene_response_panel(
-                        style_seeds=family_style_seeds(config), fire_seeds=fire_seeds,
-                    ) if not tree_gene or case.genome.family == tree_default.family)
-                criteria = ValidationCriteria(
-                    min_steps=int(config.get("validation_min_steps", 256)),
-                    min_recovery_steps=int(config.get("validation_min_recovery_steps", 64)),
-                    state_limit=state_limit,
-                )
-                report = validate_panel(
-                    model, panel, layout=layout, world_size=size, steps=validation_steps,
-                    recovery_steps=int(config.get("validation_recovery_steps", 64)),
-                    seed_size=int(config.get("seed_size", 1)), device=device, criteria=criteria,
-                    aggregation=str(config.get("validation_aggregation", "worst")),
-                    low_percentile=float(config.get("validation_low_percentile", 0.1)),
-                    on_trial=lambda completed, total, trial: LOGGER.info(
-                        "validation progress step=%d case=%d/%d percent=%.1f latest_score=%.6f",
-                        step + 1, completed, total, completed * 100 / total, trial.score,
-                    ) if completed == 1 or completed == total or completed % max(1, total // 20) == 0 else None,
-                )
-                worst_score = report.score
-                genome_scores = {trial.case.case_id: trial.score for trial in report.trials}
-                last_validation = {
+            if tree_gene:
+                panel = tuple(case for case in panel if case.genome.family == tree_default.family)
+            if phase_two and current_stage == "variation":
+                panel += tuple(case for case in build_gene_response_panel(
+                    style_seeds=family_style_seeds(config), fire_seeds=fire_seeds,
+                ) if not tree_gene or case.genome.family == tree_default.family)
+            criteria = ValidationCriteria(
+                min_steps=int(config.get("validation_min_steps", 256)),
+                min_recovery_steps=int(config.get("validation_min_recovery_steps", 64)),
+                state_limit=state_limit,
+            )
+            report = validate_panel(
+                model, panel, layout=layout, world_size=size, steps=validation_steps,
+                recovery_steps=int(config.get("validation_recovery_steps", 64)),
+                seed_size=int(config.get("seed_size", 1)), device=device, criteria=criteria,
+                aggregation=str(config.get("validation_aggregation", "worst")),
+                low_percentile=float(config.get("validation_low_percentile", 0.1)),
+                on_trial=lambda completed, total, trial: LOGGER.info(
+                    "validation progress step=%d case=%d/%d percent=%.1f latest_score=%.6f",
+                    step + 1, completed, total, completed * 100 / total, trial.score,
+                ) if completed == 1 or completed == total or completed % max(1, total // 20) == 0 else None,
+            )
+            worst_score = report.score
+            genome_scores = {trial.case.case_id: trial.score for trial in report.trials}
+            last_validation = {
+                "step": step + 1,
+                "curriculum_stage": current_stage,
+                "validation_steps": validation_steps,
+                "validation_panel": [case.to_dict() for case in panel],
+                "persistence_report": report.to_dict(),
+                "worst_genome_persistence_score": report.worst_score,
+                "low_percentile_persistence_score": report.low_percentile_score,
+                "per_genome": genome_scores,
+            }
+            detailed_validation_rows = [
+                {
                     "step": step + 1,
                     "curriculum_stage": current_stage,
-                    "validation_steps": validation_steps,
-                    "validation_panel": [case.to_dict() for case in panel],
-                    "persistence_report": report.to_dict(),
+                    "case": trial.case.case_id,
+                    "target_generator_version": TREE_TARGET_VERSION,
+                    "validation_schema_version": VALIDATION_SCHEMA_VERSION,
+                    "category": trial.case.category,
+                    "family": trial.case.genome.family,
+                    "style_seed": trial.case.genome.style_seed,
+                    "genome": json.dumps(trial.case.genome.to_dict(), sort_keys=True),
+                    **({"source_family": trial.case.source_genome.family,
+                        "source_genome": json.dumps(trial.case.source_genome.to_dict(), sort_keys=True),
+                        "source_steps": trial.case.source_steps} if trial.case.source_genome is not None else {}),
+                    **({"comparison_genome": json.dumps(trial.case.comparison_genome.to_dict(), sort_keys=True)}
+                       if trial.case.comparison_genome is not None else {}),
+                    "environment": json.dumps(trial.case.environment.to_dict(), sort_keys=True),
+                    "fire_seed": trial.case.fire_seed,
+                    "validation_steps": trial.steps,
+                    "recovery_steps": trial.recovery_steps,
+                    "validated": trial.validated,
+                    "accepted": trial.accepted,
+                    "persistence_score": trial.score,
                     "worst_genome_persistence_score": report.worst_score,
                     "low_percentile_persistence_score": report.low_percentile_score,
-                    "per_genome": genome_scores,
+                    "failure_reasons": ";".join(trial.failure_reasons),
+                    **{f"metric_{name}": value for name, value in trial.metrics.items()},
+                    **{f"descriptor_{name}": value for name, value in trial.descriptors.items()},
                 }
-                detailed_validation_rows = [
-                    {
-                        "step": step + 1,
-                        "curriculum_stage": current_stage,
-                        "case": trial.case.case_id,
-                        "target_generator_version": TREE_TARGET_VERSION,
-                        "validation_schema_version": VALIDATION_SCHEMA_VERSION,
-                        "category": trial.case.category,
-                        "family": trial.case.genome.family,
-                        "style_seed": trial.case.genome.style_seed,
-                        "genome": json.dumps(trial.case.genome.to_dict(), sort_keys=True),
-                        **({"source_family": trial.case.source_genome.family,
-                            "source_genome": json.dumps(trial.case.source_genome.to_dict(), sort_keys=True),
-                            "source_steps": trial.case.source_steps} if trial.case.source_genome is not None else {}),
-                        **({"comparison_genome": json.dumps(trial.case.comparison_genome.to_dict(), sort_keys=True)}
-                           if trial.case.comparison_genome is not None else {}),
-                        "environment": json.dumps(trial.case.environment.to_dict(), sort_keys=True),
-                        "fire_seed": trial.case.fire_seed,
-                        "validation_steps": trial.steps,
-                        "recovery_steps": trial.recovery_steps,
-                        "validated": trial.validated,
-                        "accepted": trial.accepted,
-                        "persistence_score": trial.score,
-                        "worst_genome_persistence_score": report.worst_score,
-                        "low_percentile_persistence_score": report.low_percentile_score,
-                        "failure_reasons": ";".join(trial.failure_reasons),
-                        **{f"metric_{name}": value for name, value in trial.metrics.items()},
-                        **{f"descriptor_{name}": value for name, value in trial.descriptors.items()},
-                    }
-                    for trial in report.trials
-                ]
-            else:
-                worst_score, genome_scores = _validate_persistence(
-                    model,
-                    dimensions=dimensions,
-                    conditional=conditional,
-                    size=size,
-                    layout=layout,
-                    device=device,
-                    target_seed=seed,
-                    validation_seed=int(config.get("validation_seed", seed + 100_000)),
-                    total_steps=validation_steps,
-                    start_step=validation_start,
-                    interval=validation_interval,
-                    target_kind=config.get("target_kind"),
-                )
-                last_validation = {
-                    "step": step + 1,
-                    "validation_steps": validation_steps,
-                    "worst_genome_persistence_score": worst_score,
-                    "per_genome": genome_scores,
-                }
-            if detailed_validation_rows is not None:
-                validation_records.extend(detailed_validation_rows)
-            else:
-                validation_records.extend(
-                    {"step": step + 1, "genome": name, "persistence_score": score, "worst_genome_persistence_score": worst_score}
-                    for name, score in genome_scores.items()
-                )
+                for trial in report.trials
+            ]
+            validation_records.extend(detailed_validation_rows)
             if validation_records:
                 _write_metrics(run / "metrics" / "persistence_validation.csv", validation_records)
-            rank = transition_rank(report) if tree_conditioned or tree_specialist else (worst_score, 0.)
-            promote = rank > best_rank if tree_conditioned or tree_specialist else worst_score >= best_score
+            rank = transition_rank(report)
+            promote = rank > best_rank
             if rehearsal_active:
                 LOGGER.info("Checking original growth retention step=%d", step + 1)
                 retained = retention_metrics(validate_panel(
@@ -1334,7 +1224,7 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
                 save_checkpoint(
                     run / "checkpoints" / "best.pt", model, optimizer, step=step + 1,
                     scheduler=scheduler, config=config, pool=pool, transition_state=transition_state,
-                    genomes=({"schema_version": TREE_GENOME_VERSION, "default": tree_default.to_dict()} if tree_conditioned else list(MORPHOLOGIES) if conditional else None),
+                    genomes=({"schema_version": TREE_GENOME_VERSION, "default": tree_default.to_dict()} if tree_conditioned else None),
                     validation=best_validation,
                 )
             LOGGER.info("validation step=%d worst_genome_persistence=%.6f", step + 1, worst_score)
@@ -1349,23 +1239,22 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
     validation_summary = ({**last_validation, "best_worst_genome_persistence_score": saved_best_score} if last_validation else None)
     save_checkpoint(
         checkpoint, model, optimizer, step=start + iterations, scheduler=scheduler, config=config, pool=pool, transition_state=transition_state,
-        genomes=({"schema_version": TREE_GENOME_VERSION, "default": tree_default.to_dict()} if tree_conditioned else list(MORPHOLOGIES) if conditional else None),
+        genomes=({"schema_version": TREE_GENOME_VERSION, "default": tree_default.to_dict()} if tree_conditioned else None),
         validation=validation_summary,
     )
     assert final_state is not None and final_target is not None and final_materials is not None
     final_np = final_state.detach().cpu().numpy()
     np.save(run / "rollouts" / "final_state.npy", final_np)
-    save_target(run / "targets", final_target[0].cpu().numpy(), final_materials[0].cpu().numpy())
+    (run / "targets").mkdir(parents=True, exist_ok=True)
+    np.save(run / "targets" / "occupancy.npy", final_target[0].cpu().numpy())
+    np.save(run / "targets" / "materials.npy", final_materials[0].cpu().numpy())
     prediction = final_state[0, 0].clamp(0, 1).detach().cpu().numpy()
     summary = morphology_metrics(prediction, final_target[0].cpu().numpy())
     pd.DataFrame([summary]).to_csv(run / "metrics" / "summary.csv", index=False)
-    capture = seed_state(1, size, layout, dimensions=dimensions, device=device)
+    capture = seed_state(1, size, layout, dimensions=3, device=device)
     if tree_conditioned:
         capture_genome = tree_genome_tensor([tree_default], device=device)
         capture_context = environment_context_batch([environment_default], size, device=device) if context_channels else None
-    elif conditional:
-        capture_genome = one_hot_genomes(torch.zeros(1, dtype=torch.long, device=device))
-        capture_context = None
     else:
         capture_genome = None
         capture_context = specialist_context[:1] if specialist_context is not None else None
@@ -1393,16 +1282,12 @@ def train(config: dict, *, dimensions: int, conditional: bool = False) -> Path:
         else:
             _, frames = rollout(model, capture, int(maximum), capture_genome, capture_every, context=capture_context)
     np.savez_compressed(run / "rollouts" / "states.npz", states=np.stack([frame.numpy() for frame in frames]))
-    if dimensions == 2:
-        from ..rendering_2d import save_comparison, save_gif, save_hidden_channels
-    else:
-        from ..rendering_3d import save_comparison, save_gif, save_hidden_channels, save_isometric, save_views
+    from ..rendering_3d import save_comparison, save_gif, save_hidden_channels, save_isometric, save_views
     save_gif(frames, run / "visualizations" / "growth.gif")
     save_comparison(final_target[0].cpu().numpy(), final_state[:1], run / "visualizations" / "target_vs_prediction.png")
     save_hidden_channels(final_state[:1], layout.hidden_slice, run / "visualizations" / "hidden_channels.png")
-    if dimensions == 3:
-        save_isometric(final_state[:1], run / "visualizations" / "isometric.png")
-        save_views(final_state[:1], run / "visualizations" / "views.png")
+    save_isometric(final_state[:1], run / "visualizations" / "isometric.png")
+    save_views(final_state[:1], run / "visualizations" / "views.png")
     from ..plotting import plot_metrics
     plot_metrics(run / "logs.csv", run / "visualizations" / "metrics.png")
     run_metadata["training_seconds"] = time.perf_counter() - started

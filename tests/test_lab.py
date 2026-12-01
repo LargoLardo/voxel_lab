@@ -9,28 +9,24 @@ import torch
 from morphovoxel.checkpointing import CheckpointCompatibilityError, save_checkpoint
 from morphovoxel.config import save_config
 from morphovoxel.environment import ENVIRONMENT_CHANNELS, EnvironmentSpec
-from morphovoxel.genomes import MORPHOLOGIES, TREE_FAMILIES, TREE_GENOME_VERSION, TreeGenome
+from morphovoxel.genomes import TREE_FAMILIES, TREE_GENOME_VERSION, TreeGenome
 from morphovoxel.lab import LabSession, find_checkpoint
-from morphovoxel.model_2d import NeuralCA2D
 from morphovoxel.model_3d import NeuralCA3D, TreeFamilyNCA3D
 from morphovoxel.state import StateLayout
 from morphovoxel.targets import make_tree_target
 from morphovoxel.ui import build_state, create_server
 
 
-def _saved_run(root, dimensions: int, conditional: bool = False):
-    run = root / "runs" / f"lab_{dimensions}d"
+def _saved_run(root, name: str = "lab_specialist"):
+    run = root / "runs" / name
     (run / "checkpoints").mkdir(parents=True)
-    materials = 3 if dimensions == 2 else 4
     config = {
-        "run_name": run.name, "dimensions": dimensions, "conditional": conditional,
-        "device": "cpu", "world_size": 12, "materials": materials,
+        "run_name": run.name, "model_kind": "tree_specialist", "environment_conditioning": False,
+        "device": "cpu", "world_size": 12, "materials": 4,
         "hidden_channels": 2, "model_width": 4, "fire_rate": 1.0,
     }
     save_config(config, run / "config.yaml")
-    layout = StateLayout(materials, 2)
-    model_class = NeuralCA2D if dimensions == 2 else NeuralCA3D
-    model = model_class(layout.channels, 4, len(MORPHOLOGIES) if conditional else 0, 1.0)
+    model = NeuralCA3D(StateLayout(4, 2).channels, 4, 0, 1.0)
     save_checkpoint(run / "checkpoints" / "latest.pt", model, config=config)
     return run
 
@@ -39,8 +35,7 @@ def _saved_tree_family(root):
     run = root / "runs" / "tree_family"
     (run / "checkpoints").mkdir(parents=True)
     config = {
-        "run_name": run.name, "dimensions": 3, "conditional": True,
-        "model_kind": "tree_family", "environment_conditioning": True,
+        "run_name": run.name, "model_kind": "tree_family", "environment_conditioning": True,
         "device": "cpu", "world_size": 16, "materials": 4,
         "hidden_channels": 2, "model_width": 4, "fire_rate": 1.0,
     }
@@ -59,8 +54,7 @@ def _saved_tree_specialist(root, *, checkpoint_kind="tree_specialist"):
     genome = TreeGenome(family="weeping", style_seed=77)
     environment = EnvironmentSpec(water_direction_x=1, water_level=0.4, seed=9)
     config = {
-        "run_name": run.name, "dimensions": 3, "conditional": False,
-        "model_kind": "tree_specialist", "environment_conditioning": False,
+        "run_name": run.name, "model_kind": "tree_specialist", "environment_conditioning": False,
         "world_size": 16, "materials": 4, "hidden_channels": 2,
         "model_width": 4, "fire_rate": 1.0,
         "tree_genome": genome.to_dict(), "environment": environment.to_dict(),
@@ -75,41 +69,36 @@ def _saved_tree_specialist(root, *, checkpoint_kind="tree_specialist"):
 
 
 def test_lab_prefers_persistence_scored_checkpoint(tmp_path):
-    run = _saved_run(tmp_path, 3, True)
+    run = _saved_run(tmp_path)
     (run / "checkpoints" / "best.pt").write_bytes(b"best")
 
     assert find_checkpoint(run).name == "best.pt"
 
 
-@pytest.mark.parametrize("dimensions,conditional", [(2, False), (3, True)])
-def test_lab_session_seeds_erases_steps_and_renders(tmp_path, dimensions, conditional):
-    lab = LabSession.from_run(_saved_run(tmp_path, dimensions, conditional), "cpu")
+def test_lab_session_seeds_erases_steps_and_renders(tmp_path):
+    lab = LabSession.from_run(_saved_run(tmp_path), "cpu")
     lab.reset(clear=True)
-    view, layer = ("plane", 0) if dimensions == 2 else ("slice", 3)
+    view, layer = "slice", 3
     lab.place_seed(view, 1, 2, layer)
-    position = (1, 2) if dimensions == 2 else (3, 1, 2)
+    position = (3, 1, 2)
     assert lab.state[(0, 0, *position)] == 1
     assert lab.frame_png(view, layer).startswith(b"\x89PNG")
     assert lab.frame_png(view, layer, "target").startswith(b"\x89PNG")
     assert lab.summary()["target_cells"] > 1
-    if dimensions == 3:
-        voxels = lab.voxel_data()
-        assert voxels["shape"] == [12, 12, 12]
-        assert voxels["voxels"][0][:3] == [3, 1, 2]
-        target_voxels = lab.voxel_data(source="target")
-        assert target_voxels["shape"] == [12, 12, 12]
-        assert len(target_voxels["voxels"]) > 1
-    if conditional:
-        assert lab.set_genome(2)["genome"] == 2
-        assert lab.summary()["target_name"] == MORPHOLOGIES[2]
+    voxels = lab.voxel_data()
+    assert voxels["shape"] == [12, 12, 12]
+    assert voxels["voxels"][0][:3] == [3, 1, 2]
+    target_voxels = lab.voxel_data(source="target")
+    assert target_voxels["shape"] == [12, 12, 12]
+    assert len(target_voxels["voxels"]) > 1
     lab.erase(view, 1, 2, layer, radius=1)
     assert not lab.state[(0, slice(None), *position)].any()
     assert lab.advance(2)["steps"] == 2
 
 
 def test_design_lab_http_api(tmp_path):
-    run = _saved_run(tmp_path, 2)
-    run_3d = _saved_run(tmp_path, 3, True)
+    run = _saved_run(tmp_path)
+    other = _saved_run(tmp_path, "lab_other")
     stale_server = create_server(tmp_path, port=0)
     stale_token = stale_server.token
     stale_server.server_close()
@@ -134,15 +123,15 @@ def test_design_lab_http_api(tmp_path):
             post("/api/lab/load", token=stale_token, run=run.name, device="cpu")
         replacement = json.load(error.value)
         assert error.value.code == 403 and replacement["token"] == server.token
-        assert post("/api/lab/load", token=replacement["token"], run=run.name, device="cpu")["dimensions"] == 2
+        assert post("/api/lab/load", token=replacement["token"], run=run.name, device="cpu")["run"] == run.name
         assert post("/api/lab/action", action="clear")["occupied_cells"] == 0
-        assert post("/api/lab/action", action="seed", view="plane", row=1, column=2, layer=0)["occupied_cells"] == 1
-        frame = urlopen(f"http://127.0.0.1:{server.server_port}/api/lab/frame?view=plane&layer=0", timeout=10).read()
+        assert post("/api/lab/action", action="seed", view="slice", row=1, column=2, layer=3)["occupied_cells"] == 1
+        frame = urlopen(f"http://127.0.0.1:{server.server_port}/api/lab/frame?view=slice&layer=3", timeout=10).read()
         assert frame.startswith(b"\x89PNG")
-        target_frame = urlopen(f"http://127.0.0.1:{server.server_port}/api/lab/frame?view=plane&layer=0&source=target", timeout=10).read()
+        target_frame = urlopen(f"http://127.0.0.1:{server.server_port}/api/lab/frame?view=top&layer=0&source=target", timeout=10).read()
         assert target_frame.startswith(b"\x89PNG")
-        assert post("/api/lab/action", action="erase", view="plane", row=1, column=2, layer=0, radius=1)["occupied_cells"] == 0
-        assert post("/api/lab/load", run=run_3d.name, device="cpu")["dimensions"] == 3
+        assert post("/api/lab/action", action="erase", view="slice", row=1, column=2, layer=3, radius=1)["occupied_cells"] == 0
+        assert post("/api/lab/load", run=other.name, device="cpu")["run"] == other.name
         voxels = json.load(urlopen(f"http://127.0.0.1:{server.server_port}/api/lab/voxels", timeout=10))
         assert voxels["shape"] == [12, 12, 12]
         assert len(voxels["voxels"]) == 1
@@ -190,7 +179,7 @@ def test_tree_specialist_lab_preserves_target_environment_and_checks_checkpoint_
     assert materials.numpy().tolist() == expected_materials.tolist()
     assert len(lab.checkpoint_sha256) == 64
 
-    mismatched, _, _ = _saved_tree_specialist(tmp_path, checkpoint_kind="specialist")
+    mismatched, _, _ = _saved_tree_specialist(tmp_path, checkpoint_kind="tree_gene")
     with pytest.raises(CheckpointCompatibilityError, match="expected 'tree_specialist'"):
         LabSession.from_run(mismatched, "cpu")
 

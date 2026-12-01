@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class StateLayout:
-    """Channel indices shared by 2D and 3D states."""
+    """Channel indices for voxel states."""
 
     materials: int = 3
     hidden: int = 8
